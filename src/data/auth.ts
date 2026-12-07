@@ -61,6 +61,11 @@ export function isGuestUser(): boolean {
   return !!user && (user.role === "guest" || !!user.isGuest);
 }
 
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem("camprent_token");
+}
+
 export function setGuestUser(): CampRentUser {
   const guestUser: CampRentUser = {
     name: "Tamu (Guest)",
@@ -70,6 +75,7 @@ export function setGuestUser(): CampRentUser {
     loggedAt: new Date().toISOString(),
   };
   if (typeof window !== "undefined") {
+    localStorage.removeItem("camprent_token");
     localStorage.setItem("camprent_user", JSON.stringify(guestUser));
     window.dispatchEvent(new Event("camprent_auth_change"));
   }
@@ -78,6 +84,7 @@ export function setGuestUser(): CampRentUser {
 
 export function logoutUser(): void {
   if (typeof window !== "undefined") {
+    localStorage.removeItem("camprent_token");
     localStorage.removeItem("camprent_user");
     window.dispatchEvent(new Event("camprent_auth_change"));
   }

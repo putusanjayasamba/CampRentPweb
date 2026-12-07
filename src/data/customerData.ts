@@ -21,6 +21,7 @@ export interface Product {
 }
 
 export interface BookingRecord {
+  _id?: string;
   code: string;
   items: string;
   shortItems?: string;
@@ -30,12 +31,15 @@ export interface BookingRecord {
   endDate: string;
   location: string;
   total: number;
+  paymentStatus?: "Belum bayar" | "Lunas";
   status: "Pending" | "Approved" | "Picked Up" | "Completed" | "Cancelled";
   timeline: {
     title: string;
     detail: string;
     done: boolean;
+    at?: string;
   }[];
+  createdAt?: string;
 }
 
 export const INITIAL_PRODUCTS: Product[] = [

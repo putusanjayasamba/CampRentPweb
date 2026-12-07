@@ -4,16 +4,19 @@ import React, { useState, useMemo, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { X, CheckCircle2, SlidersHorizontal, LogIn } from "lucide-react";
 import ProductCard from "@/components/ProductCard";
-import { useCurrentUser } from "@/data/auth";
+import { useCurrentUser, getAuthToken } from "@/data/auth";
 import {
   INITIAL_PRODUCTS,
   Product,
-  BookingRecord,
-  getStoredBookings,
-  saveStoredBookings,
 } from "@/data/customerData";
-
-const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000").replace(/\/$/, "");
+import {
+  API_URL,
+  authFetch,
+  calculateRentalDays,
+  formatPeriodId,
+  parseFlexibleDate,
+  toIsoDateString,
+} from "@/data/bookingApi";
 
 function getCategorySlug(cat: string): "tenda" | "sleeping" | "cooking" | "lighting" | "carrier" {
   const lower = (cat || "").toLowerCase();
@@ -58,9 +61,10 @@ function KatalogContent() {
   const isGuest = currentUser?.role === "guest" || !!currentUser?.isGuest;
 
   // Date states for hero availability check
-  const [pickupDate, setPickupDate] = useState("28 Sep 2026");
-  const [returnDate, setReturnDate] = useState("30 Sep 2026");
+  const [pickupDate, setPickupDate] = useState("2026-12-08");
+  const [returnDate, setReturnDate] = useState("2026-12-10");
   const [availabilityMessage, setAvailabilityMessage] = useState<string | null>(null);
+  const [isCheckingAvailability, setIsCheckingAvailability] = useState(false);
 
   // Mobile: active category tab
   const [activeTab, setActiveTab] = useState<string>("semua");
@@ -132,23 +136,26 @@ function KatalogContent() {
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
 
   // Modal form states
-  const [modalPickupDate, setModalPickupDate] = useState("28 Sep 2026");
-  const [modalReturnDate, setModalReturnDate] = useState("30 Sep 2026");
+  const [modalPickupDate, setModalPickupDate] = useState("2026-12-08");
+  const [modalReturnDate, setModalReturnDate] = useState("2026-12-10");
+  const [modalQty, setModalQty] = useState<number>(1);
+  const [modalLocation, setModalLocation] = useState("Kantor CampRent, Denpasar");
+  const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
+  const [bookingError, setBookingError] = useState<string | null>(null);
   const [bookingSuccess, setBookingSuccess] = useState(false);
   const [newBookingCode, setNewBookingCode] = useState("");
 
-  const modalDays = useMemo(() => {
-    const matchStart = modalPickupDate.match(/^(\d{1,2})/);
-    const matchEnd = modalReturnDate.match(/^(\d{1,2})/);
-    if (matchStart && matchEnd) {
-      const d1 = parseInt(matchStart[1], 10);
-      const d2 = parseInt(matchEnd[1], 10);
-      if (d2 >= d1) {
-        return d2 - d1 + 1;
-      }
-    }
-    return 3;
+  const isInvalidModalDateRange = useMemo(() => {
+    const s = parseFlexibleDate(modalPickupDate);
+    const e = parseFlexibleDate(modalReturnDate);
+    if (!s || !e) return true;
+    return e < s;
   }, [modalPickupDate, modalReturnDate]);
+
+  const modalDays = useMemo(
+    () => calculateRentalDays(modalPickupDate, modalReturnDate),
+    [modalPickupDate, modalReturnDate]
+  );
 
   const categoryOptions = [
     { id: "tenda", label: "Tenda", count: 12 },
@@ -235,66 +242,174 @@ function KatalogContent() {
     });
   }, [products, appliedFilters, querySearch, activeTab]);
 
-  const handleCheckAvailability = () => {
+  const mapApiEquipment = (items: {
+    _id: string;
+    name: string;
+    category: string;
+    pricePerDay: number;
+    stock: number;
+    availableStock?: number;
+    image?: string;
+    specs?: { label: string; value: string }[];
+  }[]): Product[] =>
+    items.map((item) => {
+      const effectiveStock =
+        item.availableStock !== undefined ? item.availableStock : item.stock;
+      return {
+        id: item._id,
+        codeId: item._id,
+        name: item.name,
+        category: getCategorySlug(item.category),
+        categoryLabel: item.category,
+        price: item.pricePerDay,
+        available: effectiveStock > 0,
+        stock: effectiveStock,
+        bgPastel: getBgPastel(item.category),
+        image: item.image || "/TendaDome4orang.jpg",
+        type: getType(item.category),
+        specs: item.specs || [],
+      };
+    });
+
+  const handleCheckAvailability = async () => {
+    const s = parseFlexibleDate(pickupDate);
+    const e = parseFlexibleDate(returnDate);
+    if (!s || !e) {
+      setAvailabilityMessage("Format tanggal ambil atau kembali tidak valid.");
+      return;
+    }
+    if (e < s) {
+      setAvailabilityMessage("Tanggal kembali tidak boleh lebih awal dari tanggal ambil.");
+      return;
+    }
+
+    const startIso = toIsoDateString(s);
+    const endIso = toIsoDateString(e);
+    setIsCheckingAvailability(true);
+
+    try {
+      const res = await fetch(
+        `${API_URL}/api/v1/equipment/availability?start=${encodeURIComponent(startIso)}&end=${encodeURIComponent(endIso)}`
+      );
+      if (res.ok) {
+        const list = await res.json();
+        if (Array.isArray(list)) {
+          setProducts(mapApiEquipment(list));
+          const availableCount = list.filter((x) => (x.availableStock ?? x.stock) > 0).length;
+          setAvailabilityMessage(
+            `Stok untuk periode ${formatPeriodId(startIso, endIso)} diperbarui: ${availableCount} jenis alat tersedia.`
+          );
+          setTimeout(() => setAvailabilityMessage(null), 4500);
+          return;
+        }
+      }
+    } catch {
+      // Fallback pesan jika server belum merespons
+    } finally {
+      setIsCheckingAvailability(false);
+    }
+
     setAvailabilityMessage(
-      `Stok peralatan camping untuk periode ${pickupDate} s/d ${returnDate} telah diperiksa dan siap disewa.`
+      `Stok peralatan camping untuk periode ${formatPeriodId(startIso, endIso)} siap diperiksa.`
     );
     setTimeout(() => {
       setAvailabilityMessage(null);
     }, 4500);
   };
 
-  const totalPrice = selectedProduct ? selectedProduct.price * modalDays : 0;
+  const totalPrice = selectedProduct ? selectedProduct.price * modalQty * modalDays : 0;
 
-  const handleBookingSubmit = () => {
+  const handleBookingSubmit = async () => {
     if (!selectedProduct) return;
+    setBookingError(null);
 
-    const randomNum = Math.floor(100 + Math.random() * 900);
-    const code = `BK-0${randomNum}`;
-    setNewBookingCode(code);
+    if (isGuest) {
+      router.push("/login?reason=guest_sewa");
+      return;
+    }
 
-    const newBooking: BookingRecord = {
-      code: code,
-      items: selectedProduct.name,
-      shortItems: selectedProduct.name,
-      period: `${modalPickupDate}${modalReturnDate}`,
-      startDate: modalPickupDate,
-      endDate: modalReturnDate,
-      location: "Kantor CampRent, Denpasar",
-      total: totalPrice,
-      status: "Pending",
-      timeline: [
-        {
-          title: "Booking dibuat",
-          detail: "Baru saja · Menunggu konfirmasi staff",
-          done: true,
-        },
-        {
-          title: "Disetujui admin",
-          detail: "Menunggu",
-          done: false,
-        },
-        {
-          title: "Alat diambil",
-          detail: "Menunggu",
-          done: false,
-        },
-        {
-          title: "Alat dikembalikan",
-          detail: "Menunggu",
-          done: false,
-        },
-      ],
-    };
+    const token = getAuthToken();
+    if (!token) {
+      setBookingError("Sesi login Anda belum aktif. Silakan login kembali terlebih dahulu.");
+      return;
+    }
 
-    const updated = [newBooking, ...getStoredBookings()];
-    saveStoredBookings(updated);
-    setBookingSuccess(true);
+    if (currentUser?.role && currentUser.role !== "customer") {
+      setBookingError("Hanya akun dengan role customer yang dapat membuat booking sewa.");
+      return;
+    }
+
+    const s = parseFlexibleDate(modalPickupDate);
+    const e = parseFlexibleDate(modalReturnDate);
+    if (!s || !e) {
+      setBookingError("Tanggal ambil dan tanggal kembali wajib diisi dengan benar.");
+      return;
+    }
+    if (e < s) {
+      setBookingError("Tanggal kembali tidak boleh lebih awal dari tanggal ambil.");
+      return;
+    }
+
+    if (modalQty < 1 || modalQty > selectedProduct.stock) {
+      setBookingError(`Jumlah sewa harus antara 1 sampai ${selectedProduct.stock} unit.`);
+      return;
+    }
+
+    setIsSubmittingBooking(true);
+    try {
+      const res = await authFetch("/api/v1/bookings", {
+        method: "POST",
+        body: JSON.stringify({
+          items: [
+            {
+              equipment_id: selectedProduct.codeId,
+              qty: modalQty,
+            },
+          ],
+          startDate: toIsoDateString(s),
+          endDate: toIsoDateString(e),
+          location: modalLocation.trim() || "Kantor CampRent, Denpasar",
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        if (res.status === 401) {
+          setBookingError(data.message || "Token kedaluwarsa. Silakan login ulang.");
+        } else {
+          setBookingError(data.message || "Gagal membuat booking. Coba lagi.");
+        }
+        return;
+      }
+
+      setNewBookingCode(data.code || "");
+      setBookingSuccess(true);
+
+      // Perbarui tampilan stok ketersediaan pada periode tanggal terpilih
+      setProducts((prev) =>
+        prev.map((p) =>
+          p.id === selectedProduct.id
+            ? {
+                ...p,
+                stock: Math.max(0, p.stock - modalQty),
+                available: Math.max(0, p.stock - modalQty) > 0,
+              }
+            : p
+        )
+      );
+    } catch {
+      setBookingError("Gagal terhubung ke server backend. Pastikan server backend berjalan.");
+    } finally {
+      setIsSubmittingBooking(false);
+    }
   };
 
   const handleCloseModal = () => {
     setSelectedProduct(null);
     setBookingSuccess(false);
+    setBookingError(null);
+    setModalQty(1);
   };
 
   // Dynamic slider track percentage (0% to 100%)
@@ -356,10 +471,9 @@ function KatalogContent() {
                       Tanggal ambil
                     </label>
                     <input
-                      type="text"
+                      type="date"
                       value={pickupDate}
                       onChange={(e) => setPickupDate(e.target.value)}
-                      placeholder="28 Sep 2026"
                       className="border border-gray-200 rounded-lg px-3.5 py-2 text-xs font-normal text-gray-700 w-full focus:outline-none focus:border-[#2d6a4f]"
                     />
                   </div>
@@ -369,10 +483,9 @@ function KatalogContent() {
                       Tanggal kembali
                     </label>
                     <input
-                      type="text"
+                      type="date"
                       value={returnDate}
                       onChange={(e) => setReturnDate(e.target.value)}
-                      placeholder="30 Sep 2026"
                       className="border border-gray-200 rounded-lg px-3.5 py-2 text-xs font-normal text-gray-700 w-full focus:outline-none focus:border-[#2d6a4f]"
                     />
                   </div>
@@ -382,9 +495,10 @@ function KatalogContent() {
                 <button
                   type="button"
                   onClick={handleCheckAvailability}
-                  className="w-full sm:w-auto px-5 py-2.5 bg-[#e07a2c] hover:bg-[#c8651e] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shadow-xs whitespace-nowrap flex items-center justify-center"
+                  disabled={isCheckingAvailability}
+                  className="w-full sm:w-auto px-5 py-2.5 bg-[#e07a2c] hover:bg-[#c8651e] disabled:opacity-70 text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer shadow-xs whitespace-nowrap flex items-center justify-center"
                 >
-                  Cek Ketersediaan
+                  {isCheckingAvailability ? "Memeriksa..." : "Cek Ketersediaan"}
                 </button>
               </div>
             </div>
@@ -725,6 +839,8 @@ function KatalogContent() {
                       setSelectedProduct(prod);
                       setModalPickupDate(pickupDate);
                       setModalReturnDate(returnDate);
+                      setModalQty(1);
+                      setBookingError(null);
                       setBookingSuccess(false);
                     }}
                     onRent={(prod) => {
@@ -735,6 +851,8 @@ function KatalogContent() {
                       setSelectedProduct(prod);
                       setModalPickupDate(pickupDate);
                       setModalReturnDate(returnDate);
+                      setModalQty(1);
+                      setBookingError(null);
                       setBookingSuccess(false);
                     }}
                   />
@@ -880,9 +998,12 @@ function KatalogContent() {
                         Tanggal ambil
                       </label>
                       <input
-                        type="text"
+                        type="date"
                         value={modalPickupDate}
-                        onChange={(e) => setModalPickupDate(e.target.value)}
+                        onChange={(e) => {
+                          setModalPickupDate(e.target.value);
+                          setBookingError(null);
+                        }}
                         className="w-full border border-gray-200 rounded-lg px-3 py-2 text-xs text-gray-700 focus:outline-none focus:border-[#2d6a4f]"
                       />
                     </div>
@@ -891,9 +1012,56 @@ function KatalogContent() {
                         Tanggal kembali
                       </label>
                       <input
-                        type="text"
+                        type="date"
                         value={modalReturnDate}
-                        onChange={(e) => setModalReturnDate(e.target.value)}
+                        onChange={(e) => {
+                          setModalReturnDate(e.target.value);
+                          setBookingError(null);
+                        }}
+                        className="w-full border border-gray-200 rounded-lg px-3 py-2 text-xs text-gray-700 focus:outline-none focus:border-[#2d6a4f]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Jumlah Unit & Lokasi Pengambilan */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                        Jumlah Unit
+                      </label>
+                      <div className="flex items-center border border-gray-200 rounded-lg overflow-hidden w-full">
+                        <button
+                          type="button"
+                          onClick={() => setModalQty((q) => Math.max(1, q - 1))}
+                          disabled={modalQty <= 1}
+                          className="px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
+                        >
+                          -
+                        </button>
+                        <span className="flex-1 text-center text-xs font-bold text-gray-900">
+                          {modalQty}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setModalQty((q) => Math.min(Math.max(1, selectedProduct.stock), q + 1))
+                          }
+                          disabled={modalQty >= selectedProduct.stock}
+                          className="px-3 py-2 text-xs font-bold text-gray-700 hover:bg-gray-100 disabled:opacity-40 cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                        Lokasi Ambil
+                      </label>
+                      <input
+                        type="text"
+                        value={modalLocation}
+                        onChange={(e) => setModalLocation(e.target.value)}
+                        placeholder="Kantor CampRent, Denpasar"
                         className="w-full border border-gray-200 rounded-lg px-3 py-2 text-xs text-gray-700 focus:outline-none focus:border-[#2d6a4f]"
                       />
                     </div>
@@ -903,7 +1071,13 @@ function KatalogContent() {
                   <div className="bg-[#f8fafc] border border-gray-100 rounded-xl p-4 space-y-2">
                     <div className="flex items-center justify-between text-xs text-gray-500">
                       <span>Total hari</span>
-                      <span className="font-bold text-gray-900">{modalDays} hari</span>
+                      <span className="font-bold text-gray-900">
+                        {isInvalidModalDateRange ? "-" : `${modalDays} hari`}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs text-gray-500">
+                      <span>Jumlah sewa</span>
+                      <span className="font-bold text-gray-900">{modalQty} unit</span>
                     </div>
                     <div className="flex items-center justify-between text-xs text-gray-500">
                       <span>Harga / hari</span>
@@ -914,10 +1088,16 @@ function KatalogContent() {
                     <div className="border-t border-dashed border-gray-200 pt-2.5 mt-2 flex items-center justify-between">
                       <span className="font-bold text-sm text-[#1b4332]">Total Bayar</span>
                       <span className="font-extrabold text-base text-[#1b4332]">
-                        Rp {(selectedProduct.price * modalDays).toLocaleString("id-ID")}
+                        Rp {(isInvalidModalDateRange ? 0 : totalPrice).toLocaleString("id-ID")}
                       </span>
                     </div>
                   </div>
+
+                  {bookingError && (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">
+                      {bookingError}
+                    </div>
+                  )}
 
                   {/* Konfirmasi Booking Button / Guest Login Button */}
                   {isGuest ? (
@@ -938,10 +1118,14 @@ function KatalogContent() {
                     <button
                       type="button"
                       onClick={handleBookingSubmit}
-                      disabled={!selectedProduct.available}
+                      disabled={
+                        !selectedProduct.available ||
+                        isSubmittingBooking ||
+                        isInvalidModalDateRange
+                      }
                       className="w-full py-3 bg-[#2d6a4f] hover:bg-[#23583c] disabled:bg-gray-300 text-white text-sm font-semibold rounded-lg transition-colors cursor-pointer shadow-xs active:scale-[0.99]"
                     >
-                      Konfirmasi Booking
+                      {isSubmittingBooking ? "Memproses Booking..." : "Konfirmasi Booking"}
                     </button>
                   )}
                 </div>

@@ -1,13 +1,15 @@
 "use client";
 
-import React, { Suspense } from "react";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronRight, Package, Calendar, Wallet, Eye } from "lucide-react";
-import { useCurrentUser } from "@/data/auth";
+import { ChevronRight, Package, Calendar, Wallet, Eye, RefreshCw } from "lucide-react";
+import { useCurrentUser, getAuthToken } from "@/data/auth";
+import { BookingRecord } from "@/data/customerData";
 import {
-  BookingRecord,
-  useStoredBookings,
-} from "@/data/customerData";
+  ApiBookingsResponse,
+  authFetch,
+  mapApiBookingToCustomerRecord,
+} from "@/data/bookingApi";
 
 function getStatusBadge(status: BookingRecord["status"]) {
   switch (status) {
@@ -45,22 +47,90 @@ function getStatusDot(status: BookingRecord["status"]) {
 
 function SewaSayaContent() {
   const router = useRouter();
-  const bookingList = useStoredBookings();
   const currentUser = useCurrentUser();
   const isGuest = currentUser?.role === "guest" || !!currentUser?.isGuest;
+  const [bookingList, setBookingList] = useState<BookingRecord[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [hasToken, setHasToken] = useState(true);
+
+  const loadBookings = useCallback(async () => {
+    const token = getAuthToken();
+    if (!token) {
+      setHasToken(false);
+      setIsLoading(false);
+      return;
+    }
+    setHasToken(true);
+    try {
+      const res = await authFetch("/api/v1/bookings?limit=50");
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.message || "Gagal memuat riwayat booking.");
+        return;
+      }
+      const list = (json as ApiBookingsResponse).data || [];
+      setBookingList(list.map(mapApiBookingToCustomerRecord));
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg("Gagal terhubung ke server backend.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const handleManualRefresh = () => {
+    setIsLoading(true);
+    void loadBookings();
+  };
+
+  useEffect(() => {
+    if (isGuest) return;
+
+    let active = true;
+    const run = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadBookings();
+      }
+    };
+    void run();
+
+    // Polling berkala dan refresh saat tab aktif untuk sinkronisasi status real-time
+    const interval = setInterval(() => void loadBookings(), 8000);
+    const onFocus = () => void loadBookings();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isGuest, loadBookings]);
 
   return (
     <div className="min-h-[calc(100vh-64px)] bg-[#fbfbfa] py-6 sm:py-10">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
 
         {/* Page Title */}
-        <div className="mb-5 sm:mb-6">
-          <h1 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight">
-            Sewa Saya
-          </h1>
-          <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-            Riwayat & status booking penyewaan alat camping
-          </p>
+        <div className="mb-5 sm:mb-6 flex items-center justify-between gap-3">
+          <div>
+            <h1 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight">
+              Sewa Saya
+            </h1>
+            <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
+              Riwayat &amp; status booking penyewaan alat camping
+            </p>
+          </div>
+          {!isGuest && hasToken && (
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+              <span>Muat Ulang</span>
+            </button>
+          )}
         </div>
 
         {isGuest ? (
@@ -90,6 +160,37 @@ function SewaSayaContent() {
                 Lihat Katalog
               </button>
             </div>
+          </div>
+        ) : !hasToken ? (
+          <div className="bg-white rounded-2xl border border-gray-200 p-8 sm:p-12 text-center max-w-lg mx-auto shadow-xs">
+            <h2 className="text-lg font-bold text-gray-900 mb-2">
+              Login Diperlukan
+            </h2>
+            <p className="text-xs sm:text-sm text-gray-500 leading-relaxed mb-6">
+              Silakan masuk menggunakan akun customer Anda untuk melihat riwayat booking dari database.
+            </p>
+            <button
+              type="button"
+              onClick={() => router.push("/login")}
+              className="px-5 py-2.5 bg-[#1b4332] hover:bg-[#143326] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+            >
+              Ke Halaman Login
+            </button>
+          </div>
+        ) : isLoading ? (
+          <div className="bg-white rounded-2xl border border-gray-200 p-12 text-center text-sm text-gray-500">
+            Memuat riwayat booking dari server...
+          </div>
+        ) : errorMsg ? (
+          <div className="bg-red-50 rounded-2xl border border-red-200 p-8 text-center space-y-3">
+            <p className="text-sm text-red-700 font-medium">{errorMsg}</p>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              className="px-4 py-2 bg-[#1b4332] text-white text-xs font-semibold rounded-lg cursor-pointer"
+            >
+              Coba Lagi
+            </button>
           </div>
         ) : (
           <>

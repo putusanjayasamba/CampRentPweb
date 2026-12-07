@@ -1,14 +1,16 @@
 "use client";
 
-import React, { useState, useMemo, Suspense } from "react";
+import React, { useState, useMemo, useEffect, useCallback, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ChevronRight, Eye } from "lucide-react";
-import { useCurrentUser } from "@/data/auth";
+import { ChevronRight, Eye, RefreshCw, AlertCircle } from "lucide-react";
+import { useCurrentUser, getAuthToken } from "@/data/auth";
+import { BookingRecord } from "@/data/customerData";
 import {
-  BookingRecord,
-  useStoredBookings,
-  saveStoredBookings,
-} from "@/data/customerData";
+  ApiBooking,
+  ApiBookingsResponse,
+  authFetch,
+  mapApiBookingToCustomerRecord,
+} from "@/data/bookingApi";
 
 function getStatusBadge(status: BookingRecord["status"]) {
   switch (status) {
@@ -62,13 +64,15 @@ function getStepTimestamp(booking: BookingRecord, stepIndex: number) {
 interface DetailPanelProps {
   activeBooking: BookingRecord;
   currentStepIdx: number;
+  isCancelling: boolean;
   onContactAdmin: () => void;
-  onCancelBooking: (code: string) => void;
+  onCancelBooking: (booking: BookingRecord) => void;
 }
 
 function DetailPanel({
   activeBooking,
   currentStepIdx,
+  isCancelling,
   onContactAdmin,
   onCancelBooking,
 }: DetailPanelProps) {
@@ -124,6 +128,14 @@ function DetailPanel({
         </div>
       </div>
 
+      {/* Cancelled Alert */}
+      {activeBooking.status === "Cancelled" && (
+        <div className="mt-5 p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+          <span>Booking ini telah dibatalkan dan tidak lagi aktif.</span>
+        </div>
+      )}
+
       {/* Meta Grid */}
       <div className="bg-[#fcfbf9] rounded-xl p-5 border border-gray-100 grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
         <div>
@@ -136,9 +148,21 @@ function DetailPanel({
             Rp {activeBooking.total.toLocaleString("id-ID")}
           </span>
         </div>
-        <div className="sm:col-span-2">
+        <div>
           <span className="text-gray-400 block text-[11px] font-normal">Lokasi Pengambilan &amp; Pengembalian</span>
           <span className="font-medium text-gray-800 mt-0.5 block">{activeBooking.location}</span>
+        </div>
+        <div>
+          <span className="text-gray-400 block text-[11px] font-normal">Status Pembayaran</span>
+          <span
+            className={`inline-block mt-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
+              activeBooking.paymentStatus === "Lunas"
+                ? "bg-[#e6f4ea] text-[#1b7a37]"
+                : "bg-[#fef3e9] text-[#c2410c]"
+            }`}
+          >
+            {activeBooking.paymentStatus || "Belum bayar"}
+          </span>
         </div>
       </div>
 
@@ -175,10 +199,11 @@ function DetailPanel({
         </button>
         <button
           type="button"
-          onClick={() => onCancelBooking(activeBooking.code)}
-          className="w-full sm:flex-1 py-3 px-6 rounded-xl bg-[#b83828] hover:bg-[#a53022] text-white font-semibold text-xs sm:text-sm transition-colors cursor-pointer text-center shadow-xs"
+          onClick={() => onCancelBooking(activeBooking)}
+          disabled={isCancelling || activeBooking.status !== "Pending"}
+          className="w-full sm:flex-1 py-3 px-6 rounded-xl bg-[#b83828] hover:bg-[#a53022] disabled:bg-gray-300 disabled:cursor-not-allowed text-white font-semibold text-xs sm:text-sm transition-colors cursor-pointer text-center shadow-xs"
         >
-          Batalkan
+          {isCancelling ? "Membatalkan..." : "Batalkan"}
         </button>
       </div>
     </div>
@@ -228,13 +253,71 @@ function BookingListCards({ bookingList, activeCode, onSelect }: BookingListCard
 function StatusBookingContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const bookingList = useStoredBookings();
   const currentUser = useCurrentUser();
   const isGuest = currentUser?.role === "guest" || !!currentUser?.isGuest;
+
+  const [bookingList, setBookingList] = useState<BookingRecord[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [hasToken, setHasToken] = useState(true);
+  const [isCancelling, setIsCancelling] = useState(false);
 
   const urlKode = searchParams.get("kode");
   const [userSelectedCode, setUserSelectedCode] = useState<string | null>(null);
   const [mobileView, setMobileView] = useState<"list" | "detail">(urlKode ? "detail" : "list");
+
+  const loadBookings = useCallback(async () => {
+    const token = getAuthToken();
+    if (!token) {
+      setHasToken(false);
+      setIsLoading(false);
+      return;
+    }
+    setHasToken(true);
+    try {
+      const res = await authFetch("/api/v1/bookings?limit=50");
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.message || "Gagal memuat status booking.");
+        return;
+      }
+      const list = (json as ApiBookingsResponse).data || [];
+      setBookingList(list.map(mapApiBookingToCustomerRecord));
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg("Gagal terhubung ke server backend.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const handleManualRefresh = () => {
+    setIsLoading(true);
+    void loadBookings();
+  };
+
+  useEffect(() => {
+    if (isGuest) return;
+
+    let active = true;
+    const run = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadBookings();
+      }
+    };
+    void run();
+
+    // Polling otomatis setiap 6 detik dan saat jendela aktif untuk pelacakan status real-time
+    const interval = setInterval(() => void loadBookings(), 6000);
+    const onFocus = () => void loadBookings();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [isGuest, loadBookings]);
 
   const selectedCode = userSelectedCode || urlKode || bookingList[0]?.code || "";
   const activeBooking = useMemo(
@@ -258,38 +341,43 @@ function StatusBookingContent() {
     window.open(`https://wa.me/6281234567890?text=${text}`, "_blank");
   };
 
-  const handleCancelBooking = (code: string) => {
-    if (!activeBooking) return;
-    if (activeBooking.status === "Cancelled") {
-      alert(`Booking ${code} sudah dibatalkan sebelumnya.`);
+  const handleCancelBooking = async (booking: BookingRecord) => {
+    if (!booking._id) return;
+    if (booking.status === "Cancelled") {
+      alert(`Booking ${booking.code} sudah dibatalkan sebelumnya.`);
       return;
     }
-    if (activeBooking.status !== "Pending") {
+    if (booking.status !== "Pending") {
       alert(
-        `Booking ${code} berstatus "${activeBooking.status}" dan tidak dapat dibatalkan secara langsung melalui web. Silakan hubungi admin CampRent untuk bantuan pembatalan.`
+        `Booking ${booking.code} berstatus "${booking.status}" dan tidak dapat dibatalkan secara langsung melalui web. Silakan hubungi admin CampRent untuk bantuan pembatalan.`
       );
       return;
     }
 
-    if (confirm(`Apakah Anda yakin ingin membatalkan booking ${code}?`)) {
-      const updated = bookingList.map((b) =>
-        b.code === code
-          ? {
-              ...b,
-              status: "Cancelled" as const,
-              timeline: [
-                ...b.timeline,
-                {
-                  title: "Booking dibatalkan",
-                  detail: "Dibatalkan oleh customer",
-                  done: true,
-                },
-              ],
-            }
-          : b
+    if (!confirm(`Apakah Anda yakin ingin membatalkan booking ${booking.code}?`)) {
+      return;
+    }
+
+    setIsCancelling(true);
+    try {
+      const res = await authFetch(`/api/v1/bookings/${booking._id}/cancel`, {
+        method: "PATCH",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        alert(json.message || "Gagal membatalkan booking.");
+        return;
+      }
+
+      const updatedRecord = mapApiBookingToCustomerRecord(json as ApiBooking);
+      setBookingList((prev) =>
+        prev.map((b) => (b.code === updatedRecord.code ? updatedRecord : b))
       );
-      saveStoredBookings(updated);
-      alert(`Booking ${code} telah berhasil dibatalkan.`);
+      alert(`Booking ${booking.code} telah berhasil dibatalkan.`);
+    } catch {
+      alert("Gagal terhubung ke server backend saat membatalkan booking.");
+    } finally {
+      setIsCancelling(false);
     }
   };
 
@@ -329,10 +417,66 @@ function StatusBookingContent() {
     );
   }
 
+  if (!hasToken) {
+    return (
+      <div className="min-h-[calc(100vh-64px)] bg-[#fbfbfa] py-8 sm:py-16 px-4">
+        <div className="bg-white rounded-2xl border border-gray-200 p-8 sm:p-12 text-center max-w-lg mx-auto shadow-xs">
+          <h2 className="text-lg font-bold text-gray-900 mb-2">
+            Login Diperlukan
+          </h2>
+          <p className="text-xs sm:text-sm text-gray-500 leading-relaxed mb-6">
+            Silakan login terlebih dahulu untuk memantau status booking secara real-time.
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push("/login")}
+            className="px-5 py-2.5 bg-[#1b4332] hover:bg-[#143326] text-white text-xs font-semibold rounded-xl transition-colors cursor-pointer"
+          >
+            Login Sekarang
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div className="min-h-[calc(100vh-64px)] bg-[#fbfbfa] p-10 text-center text-gray-500 text-sm">
+        Memuat status booking dari server...
+      </div>
+    );
+  }
+
+  if (errorMsg) {
+    return (
+      <div className="min-h-[calc(100vh-64px)] bg-[#fbfbfa] py-10 px-4">
+        <div className="max-w-lg mx-auto bg-red-50 border border-red-200 rounded-2xl p-8 text-center space-y-3">
+          <p className="text-sm text-red-700 font-medium">{errorMsg}</p>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            className="px-4 py-2 bg-[#1b4332] text-white text-xs font-semibold rounded-lg cursor-pointer"
+          >
+            Coba Lagi
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!activeBooking) {
     return (
-      <div className="min-h-[calc(100vh-64px)] bg-[#fbfbfa] p-10 text-center text-gray-500">
-        Belum ada data booking.
+      <div className="min-h-[calc(100vh-64px)] bg-[#fbfbfa] py-12 px-4">
+        <div className="max-w-lg mx-auto bg-white rounded-2xl border border-gray-200 p-8 text-center space-y-4">
+          <p className="text-gray-500 text-sm">Belum ada data booking.</p>
+          <button
+            type="button"
+            onClick={() => router.push("/customer/katalog")}
+            className="px-5 py-2.5 bg-[#2d6a4f] text-white text-xs font-semibold rounded-xl cursor-pointer"
+          >
+            Jelajahi Katalog Alat
+          </button>
+        </div>
       </div>
     );
   }
@@ -344,9 +488,19 @@ function StatusBookingContent() {
         {mobileView === "list" ? (
           /* Mobile: Booking List */
           <div className="px-4 py-6">
-            <div className="mb-5">
-              <h1 className="text-xl font-bold text-gray-900 tracking-tight">Status Booking</h1>
-              <p className="text-xs text-gray-500 mt-0.5">Pilih booking untuk melihat detail</p>
+            <div className="mb-5 flex items-center justify-between">
+              <div>
+                <h1 className="text-xl font-bold text-gray-900 tracking-tight">Status Booking</h1>
+                <p className="text-xs text-gray-500 mt-0.5">Pilih booking untuk melihat detail</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadBookings()}
+                className="p-2 bg-white border border-gray-200 rounded-lg text-gray-600"
+                aria-label="Refresh status booking"
+              >
+                <RefreshCw className="w-4 h-4" />
+              </button>
             </div>
             <BookingListCards
               bookingList={bookingList}
@@ -358,7 +512,7 @@ function StatusBookingContent() {
           /* Mobile: Booking Detail */
           <div className="flex flex-col h-full">
             {/* Back button */}
-            <div className="px-4 pt-4 pb-2">
+            <div className="px-4 pt-4 pb-2 flex items-center justify-between">
               <button
                 type="button"
                 onClick={() => setMobileView("list")}
@@ -367,12 +521,21 @@ function StatusBookingContent() {
                 <ChevronRight className="w-3.5 h-3.5 rotate-180" />
                 Semua Booking
               </button>
+              <button
+                type="button"
+                onClick={() => void loadBookings()}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-gray-500 hover:text-gray-800"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh</span>
+              </button>
             </div>
 
             <div className="px-4 pb-6">
               <DetailPanel
                 activeBooking={activeBooking}
                 currentStepIdx={currentStepIdx}
+                isCancelling={isCancelling}
                 onContactAdmin={handleContactAdmin}
                 onCancelBooking={handleCancelBooking}
               />
@@ -384,8 +547,16 @@ function StatusBookingContent() {
       {/* ── DESKTOP LAYOUT (hidden on mobile, shown on lg+) ── */}
       <div className="hidden lg:block py-10">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="mb-6">
+          <div className="mb-6 flex items-center justify-between">
             <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Status Booking</h1>
+            <button
+              type="button"
+              onClick={() => void loadBookings()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Muat Ulang</span>
+            </button>
           </div>
           <div className="flex flex-row items-start gap-6">
             {/* Left Sidebar */}
@@ -400,6 +571,7 @@ function StatusBookingContent() {
             <DetailPanel
               activeBooking={activeBooking}
               currentStepIdx={currentStepIdx}
+              isCancelling={isCancelling}
               onContactAdmin={handleContactAdmin}
               onCancelBooking={handleCancelBooking}
             />

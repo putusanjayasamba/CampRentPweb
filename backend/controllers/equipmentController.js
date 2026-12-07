@@ -1,4 +1,5 @@
 const Equipment = require("../models/Equipment");
+const Booking = require("../models/Booking");
 
 // @desc    Daftar alat (pencarian, filter kategori/harga/ketersediaan, sorting, pagination)
 // @route   GET /api/v1/equipment
@@ -88,14 +89,47 @@ const getAvailability = async (req, res) => {
       return res.status(400).json({ message: "Parameter tanggal 'start' dan 'end' wajib diisi" });
     }
 
+    const parsedStart = new Date(start);
+    const parsedEnd = new Date(end);
+    if (Number.isNaN(parsedStart.getTime()) || Number.isNaN(parsedEnd.getTime())) {
+      return res.status(400).json({ message: "Format tanggal 'start' atau 'end' tidak valid" });
+    }
+
+    const startUtc = new Date(
+      Date.UTC(parsedStart.getUTCFullYear(), parsedStart.getUTCMonth(), parsedStart.getUTCDate())
+    );
+    const endUtc = new Date(
+      Date.UTC(parsedEnd.getUTCFullYear(), parsedEnd.getUTCMonth(), parsedEnd.getUTCDate())
+    );
+
+    if (endUtc < startUtc) {
+      return res.status(400).json({ message: "Tanggal 'end' tidak boleh lebih awal dari 'start'" });
+    }
+
     const equipments = await Equipment.find({});
 
-    // Hitung stok yang tersedia (dapat diintegrasikan dengan modul Booking aktif)
+    // Hitung jumlah alat yang sedang dipesan pada rentang tanggal yang bertabrakan
+    const overlappingBookings = await Booking.find({
+      status: { $in: ["Pending", "Approved", "Picked Up"] },
+      startDate: { $lte: endUtc },
+      endDate: { $gte: startUtc },
+    }).select("items");
+
+    const reservedQtyMap = {};
+    for (const booking of overlappingBookings) {
+      for (const item of booking.items) {
+        const eqId = item.equipment_id.toString();
+        reservedQtyMap[eqId] = (reservedQtyMap[eqId] || 0) + item.qty;
+      }
+    }
+
     const availabilityData = equipments.map((item) => {
       const doc = item.toObject();
+      const reserved = reservedQtyMap[doc._id.toString()] || 0;
+      const availableStock = Math.max(0, doc.stock - reserved);
       return {
         ...doc,
-        availableStock: doc.stock,
+        availableStock,
       };
     });
 

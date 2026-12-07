@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -10,34 +10,79 @@ import {
   Calendar,
   User,
   Package,
+  RefreshCw,
 } from "lucide-react";
-import { INITIAL_BOOKINGS, BookingItem } from "@/data/adminData";
+import { BookingItem } from "@/data/adminData";
+import { getAuthToken } from "@/data/auth";
+import {
+  ApiBooking,
+  ApiBookingsResponse,
+  authFetch,
+  mapApiBookingToAdminItem,
+} from "@/data/bookingApi";
 
-const EXTRA_BOOKINGS: BookingItem[] = [
-  { kode: "BK-0098", customer: "Dewi Lestari", alat: "Tenda Dome 2P", periode: "29-31 Agu", total: 90000, pembayaran: "Lunas", status: "Completed" },
-  { kode: "BK-0095", customer: "Gede Arta", alat: "Kompor Portable, Matras", periode: "25-27 Agu", total: 65000, pembayaran: "Lunas", status: "Completed" },
-  { kode: "BK-0089", customer: "Siti Rahma", alat: "Carrier 60L x2", periode: "18-20 Agu", total: 210000, pembayaran: "Lunas", status: "Completed" },
-  { kode: "BK-0082", customer: "Nyoman Yoga", alat: "Lampu LED, Tenda Dome 4P", periode: "10-12 Agu", total: 170000, pembayaran: "Lunas", status: "Completed" },
-];
+const PAGE_LIMIT = 10;
 
 interface PaginationBarProps {
   currentPage: number;
+  totalItems: number;
+  pageLimit: number;
   onPageChange: (p: number) => void;
   compact?: boolean;
 }
 
-function PaginationBar({ currentPage, onPageChange, compact = false }: PaginationBarProps) {
+function PaginationBar({
+  currentPage,
+  totalItems,
+  pageLimit,
+  onPageChange,
+  compact = false,
+}: PaginationBarProps) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageLimit));
+  const startIdx = totalItems === 0 ? 0 : (currentPage - 1) * pageLimit + 1;
+  const endIdx = Math.min(totalItems, currentPage * pageLimit);
+  const pages = Array.from({ length: totalPages }, (_, i) => i + 1);
+
   return (
-    <div className={`flex items-center justify-between gap-3 text-xs text-gray-400 ${compact ? "px-0 pt-2" : "px-6 py-4 border-t border-gray-100"}`}>
-      <span>Menampilkan {currentPage === 1 ? "1-4" : "5-8"} dari 128 booking</span>
+    <div
+      className={`flex items-center justify-between gap-3 text-xs text-gray-400 ${
+        compact ? "px-0 pt-2" : "px-6 py-4 border-t border-gray-100"
+      }`}
+    >
+      <span>
+        Menampilkan {startIdx}-{endIdx} dari {totalItems} booking
+      </span>
       <div className="flex items-center gap-1.5">
-        <button type="button" disabled={currentPage === 1} onClick={() => onPageChange(1)} className="w-7 h-7 flex items-center justify-center border border-gray-200 rounded-md text-gray-400 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer" aria-label="Sebelumnya">
+        <button
+          type="button"
+          disabled={currentPage <= 1}
+          onClick={() => onPageChange(currentPage - 1)}
+          className="w-7 h-7 flex items-center justify-center border border-gray-200 rounded-md text-gray-400 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          aria-label="Sebelumnya"
+        >
           <ChevronLeft className="w-3.5 h-3.5" />
         </button>
-        {[1, 2].map((p) => (
-          <button key={p} type="button" onClick={() => onPageChange(p)} className={`w-7 h-7 flex items-center justify-center rounded-md font-semibold transition-colors cursor-pointer ${currentPage === p ? "bg-[#1b4332] text-white" : "border border-gray-200 text-gray-700 hover:bg-gray-50"}`}>{p}</button>
+        {pages.map((p) => (
+          <button
+            key={p}
+            type="button"
+            onClick={() => onPageChange(p)}
+            className={`w-7 h-7 flex items-center justify-center rounded-md font-semibold transition-colors cursor-pointer ${
+              currentPage === p
+                ? "bg-[#1b4332] text-white"
+                : "border border-gray-200 text-gray-700 hover:bg-gray-50"
+            }`}
+          >
+            {p}
+          </button>
         ))}
-        <button type="button" disabled={currentPage === 2} onClick={() => onPageChange(2)} className="w-7 h-7 flex items-center justify-center border border-gray-200 rounded-md text-gray-400 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer" aria-label="Selanjutnya">
+        <button
+          type="button"
+          disabled={currentPage >= totalPages}
+          onClick={() => onPageChange(currentPage + 1)}
+          className="w-7 h-7 flex items-center justify-center border border-gray-200 rounded-md text-gray-400 hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          aria-label="Selanjutnya"
+        >
           <ChevronRight className="w-3.5 h-3.5" />
         </button>
       </div>
@@ -46,65 +91,174 @@ function PaginationBar({ currentPage, onPageChange, compact = false }: Paginatio
 }
 
 export default function AdminBookingPage() {
-  const [bookings, setBookings] = useState<BookingItem[]>(() => {
-    if (typeof window !== "undefined") {
-      const saved = localStorage.getItem("camprent_admin_bookings");
-      if (saved) {
-        try {
-          return JSON.parse(saved);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-    return INITIAL_BOOKINGS;
-  });
+  const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [totalBookings, setTotalBookings] = useState<number>(0);
   const [selectedStatus, setSelectedStatus] = useState<string>("Semua");
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
   const [selectedBooking, setSelectedBooking] = useState<BookingItem | null>(null);
   const [rejectingBooking, setRejectingBooking] = useState<BookingItem | null>(null);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
-  const saveBookings = (nb: BookingItem[]) => {
-    setBookings(nb);
-    if (typeof window !== "undefined") {
-      localStorage.setItem("camprent_admin_bookings", JSON.stringify(nb));
+  const showToast = (message: string, type: "success" | "error" = "success") => {
+    setToast({ type, message });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const statusFilters = ["Semua", "Pending", "Approved", "Picked Up", "Completed", "Cancelled"];
+
+  const loadBookings = useCallback(async () => {
+    const token = getAuthToken();
+    if (!token) {
+      setErrorMsg("Sesi admin tidak ditemukan. Silakan login sebagai admin.");
+      setIsLoading(false);
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams({
+        page: String(currentPage),
+        limit: String(PAGE_LIMIT),
+      });
+      if (selectedStatus !== "Semua") {
+        params.set("status", selectedStatus);
+      }
+
+      const res = await authFetch(`/api/v1/bookings?${params.toString()}`);
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.message || "Gagal mengambil daftar booking.");
+        return;
+      }
+
+      const typed = json as ApiBookingsResponse;
+      setBookings((typed.data || []).map(mapApiBookingToAdminItem));
+      setTotalBookings(typed.total || 0);
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg("Gagal terhubung ke server backend.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, [currentPage, selectedStatus]);
+
+  const handleManualRefresh = () => {
+    setIsLoading(true);
+    void loadBookings();
+  };
+
+  useEffect(() => {
+    let active = true;
+    const run = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadBookings();
+      }
+    };
+    void run();
+
+    // Refresh otomatis untuk menampilkan booking baru secara real-time
+    const interval = setInterval(() => void loadBookings(), 8000);
+    const onFocus = () => void loadBookings();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [loadBookings]);
+
+  const handleStatusChange = (st: string) => {
+    setIsLoading(true);
+    setSelectedStatus(st);
+    setCurrentPage(1);
+  };
+
+  const handleApprove = async (booking: BookingItem) => {
+    if (!booking._id) return;
+    setActionLoadingId(booking._id);
+    try {
+      const res = await authFetch(`/api/v1/bookings/${booking._id}/approve`, {
+        method: "PATCH",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json.message || "Gagal menyetujui booking.", "error");
+        return;
+      }
+
+      const updatedItem = mapApiBookingToAdminItem(json as ApiBooking);
+      setBookings((prev) =>
+        selectedStatus === "Pending"
+          ? prev.filter((b) => b.kode !== updatedItem.kode)
+          : prev.map((b) => (b.kode === updatedItem.kode ? updatedItem : b))
+      );
+      showToast(`Booking ${booking.kode} berhasil disetujui!`);
+      void loadBookings();
+    } catch {
+      showToast("Gagal terhubung ke server backend.", "error");
+    } finally {
+      setActionLoadingId(null);
     }
   };
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  const handleConfirmReject = async () => {
+    if (!rejectingBooking || !rejectingBooking._id) return;
+    setActionLoadingId(rejectingBooking._id);
+    try {
+      const res = await authFetch(`/api/v1/bookings/${rejectingBooking._id}/reject`, {
+        method: "PATCH",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json.message || "Gagal menolak booking.", "error");
+        return;
+      }
 
-  const statusFilters = ["Semua", "Pending", "Approved", "Picked Up", "Completed"];
-
-  const allFilteredList = useMemo(() => {
-    const combined = currentPage === 2 ? EXTRA_BOOKINGS : bookings;
-    return selectedStatus === "Semua" ? combined : combined.filter((b) => b.status === selectedStatus);
-  }, [bookings, selectedStatus, currentPage]);
-
-  const handleApprove = (kode: string) => {
-    const updated = bookings.map((b) => b.kode === kode ? { ...b, status: "Approved" as const } : b);
-    saveBookings(updated);
-    showToast(`Booking ${kode} berhasil disetujui!`);
-  };
-
-  const handleConfirmReject = () => {
-    if (!rejectingBooking) return;
-    const updated = bookings.map((b) => b.kode === rejectingBooking.kode ? { ...b, status: "Cancelled" as const } : b);
-    saveBookings(updated);
-    showToast(`Booking ${rejectingBooking.kode} telah ditolak.`);
-    setRejectingBooking(null);
-  };
-
-  const handleMarkAsPaid = (kode: string) => {
-    const updated = bookings.map((b) => b.kode === kode ? { ...b, pembayaran: "Lunas" as const } : b);
-    saveBookings(updated);
-    if (selectedBooking && selectedBooking.kode === kode) {
-      setSelectedBooking({ ...selectedBooking, pembayaran: "Lunas" });
+      const updatedItem = mapApiBookingToAdminItem(json as ApiBooking);
+      setBookings((prev) =>
+        selectedStatus === "Pending"
+          ? prev.filter((b) => b.kode !== updatedItem.kode)
+          : prev.map((b) => (b.kode === updatedItem.kode ? updatedItem : b))
+      );
+      showToast(`Booking ${rejectingBooking.kode} telah ditolak.`);
+      setRejectingBooking(null);
+      void loadBookings();
+    } catch {
+      showToast("Gagal terhubung ke server backend.", "error");
+    } finally {
+      setActionLoadingId(null);
     }
-    showToast(`Pembayaran untuk ${kode} telah ditandai Lunas!`);
+  };
+
+  const handleMarkAsPaid = async (booking: BookingItem) => {
+    if (!booking._id) return;
+    setActionLoadingId(booking._id);
+    try {
+      const res = await authFetch(`/api/v1/bookings/${booking._id}/pay`, {
+        method: "PATCH",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json.message || "Gagal memperbarui pembayaran.", "error");
+        return;
+      }
+
+      const updatedItem = mapApiBookingToAdminItem(json as ApiBooking);
+      setBookings((prev) =>
+        prev.map((b) => (b.kode === updatedItem.kode ? updatedItem : b))
+      );
+      if (selectedBooking && selectedBooking.kode === updatedItem.kode) {
+        setSelectedBooking(updatedItem);
+      }
+      showToast(`Pembayaran untuk ${booking.kode} telah ditandai Lunas!`);
+    } catch {
+      showToast("Gagal terhubung ke server backend.", "error");
+    } finally {
+      setActionLoadingId(null);
+    }
   };
 
   const getStatusBadge = (status: BookingItem["status"]) => {
@@ -124,37 +278,88 @@ export default function AdminBookingPage() {
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto pb-10">
       {/* Toast */}
-      {toastMessage && (
-        <div className="fixed top-5 right-5 z-50 bg-[#1b4332] text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-xs font-medium animate-in fade-in slide-in-from-top-2">
-          <CheckCircle className="w-4 h-4 text-emerald-400" />
-          <span>{toastMessage}</span>
+      {toast && (
+        <div
+          className={`fixed top-5 right-5 z-50 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-xs font-medium animate-in fade-in slide-in-from-top-2 ${
+            toast.type === "error" ? "bg-[#b83828]" : "bg-[#1b4332]"
+          }`}
+        >
+          {toast.type === "error" ? (
+            <AlertCircle className="w-4 h-4 text-red-200" />
+          ) : (
+            <CheckCircle className="w-4 h-4 text-emerald-400" />
+          )}
+          <span>{toast.message}</span>
         </div>
       )}
 
       {/* Title + Filter Pills — same row on desktop, stacked on mobile */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <h2 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight shrink-0">
-          <span className="lg:hidden">Booking</span>
-          <span className="hidden lg:inline">Booking &amp; Pembayaran</span>
-        </h2>
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight shrink-0">
+            <span className="lg:hidden">Booking</span>
+            <span className="hidden lg:inline">Booking &amp; Pembayaran</span>
+          </h2>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer lg:hidden"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
         <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 lg:pb-0">
           {statusFilters.map((st) => (
-            <button key={st} type="button" onClick={() => setSelectedStatus(st)}
-              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${selectedStatus === st ? "bg-[#1b4332] text-white shadow-xs" : "bg-white text-gray-700 border border-gray-200 hover:bg-gray-50"}`}>
+            <button
+              key={st}
+              type="button"
+              onClick={() => handleStatusChange(st)}
+              className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                selectedStatus === st
+                  ? "bg-[#1b4332] text-white shadow-xs"
+                  : "bg-white text-gray-700 border border-gray-200 hover:bg-gray-50"
+              }`}
+            >
               {st}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-full transition-colors cursor-pointer shrink-0"
+            title="Muat ulang data booking"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+          </button>
         </div>
       </div>
 
+      {errorMsg && (
+        <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between gap-3 text-xs text-red-700">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            className="px-3 py-1.5 bg-[#1b4332] text-white rounded-lg font-semibold cursor-pointer shrink-0"
+          >
+            Coba Lagi
+          </button>
+        </div>
+      )}
+
       {/* MOBILE / TABLET CARD LIST (< lg) */}
       <div className="space-y-3 lg:hidden">
-        {allFilteredList.length === 0 ? (
+        {isLoading ? (
+          <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-400 text-xs">
+            Memuat data booking...
+          </div>
+        ) : bookings.length === 0 ? (
           <div className="bg-white rounded-2xl border border-gray-200 p-8 text-center text-gray-400 text-xs">
             Tidak ada booking dengan status ini.
           </div>
         ) : (
-          allFilteredList.map((b) => (
+          bookings.map((b) => (
             <div key={b.kode} className="bg-white rounded-2xl border border-gray-200/90 p-4 shadow-2xs space-y-2.5">
               {/* Kode + Status */}
               <div className="flex items-center justify-between gap-2">
@@ -177,8 +382,29 @@ export default function AdminBookingPage() {
               <div className="flex items-center gap-2 pt-0.5">
                 {b.status === "Pending" ? (
                   <>
-                    <button type="button" onClick={() => handleApprove(b.kode)} className="px-4 py-1.5 bg-[#24583b] hover:bg-[#1a442e] text-white text-xs font-semibold rounded-lg cursor-pointer shadow-2xs">Setujui</button>
-                    <button type="button" onClick={() => setRejectingBooking(b)} className="px-4 py-1.5 bg-[#b83828] hover:bg-[#a53022] text-white text-xs font-semibold rounded-lg cursor-pointer shadow-2xs">Tolak</button>
+                    <button
+                      type="button"
+                      disabled={actionLoadingId === b._id}
+                      onClick={() => handleApprove(b)}
+                      className="px-4 py-1.5 bg-[#24583b] hover:bg-[#1a442e] disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer shadow-2xs"
+                    >
+                      Setujui
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionLoadingId === b._id}
+                      onClick={() => setRejectingBooking(b)}
+                      className="px-4 py-1.5 bg-[#b83828] hover:bg-[#a53022] disabled:opacity-60 text-white text-xs font-semibold rounded-lg cursor-pointer shadow-2xs"
+                    >
+                      Tolak
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedBooking(b)}
+                      className="px-3 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-lg cursor-pointer shadow-2xs"
+                    >
+                      Detail
+                    </button>
                   </>
                 ) : (
                   <button type="button" onClick={() => setSelectedBooking(b)} className="px-4 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-lg cursor-pointer shadow-2xs">Detail</button>
@@ -188,7 +414,13 @@ export default function AdminBookingPage() {
           ))
         )}
         <div className="bg-white rounded-2xl border border-gray-200/90 px-4 py-3 shadow-2xs">
-          <PaginationBar currentPage={currentPage} onPageChange={setCurrentPage} compact />
+          <PaginationBar
+            currentPage={currentPage}
+            totalItems={totalBookings}
+            pageLimit={PAGE_LIMIT}
+            onPageChange={setCurrentPage}
+            compact
+          />
         </div>
       </div>
 
@@ -209,7 +441,13 @@ export default function AdminBookingPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {allFilteredList.length > 0 ? allFilteredList.map((b) => (
+              {isLoading ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-gray-400 text-xs">
+                    Memuat data booking dari server...
+                  </td>
+                </tr>
+              ) : bookings.length > 0 ? bookings.map((b) => (
                 <tr key={b.kode} className="hover:bg-gray-50/50 transition-colors">
                   <td className="py-4 px-6 font-bold text-gray-900 whitespace-nowrap">{b.kode}</td>
                   <td className="py-4 px-4 text-gray-800 whitespace-nowrap">{b.customer}</td>
@@ -225,8 +463,29 @@ export default function AdminBookingPage() {
                   <td className="py-4 px-6 whitespace-nowrap">
                     {b.status === "Pending" ? (
                       <div className="flex items-center gap-2">
-                        <button type="button" onClick={() => handleApprove(b.kode)} className="bg-[#24583b] hover:bg-[#1a442e] text-white px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer">Setujui</button>
-                        <button type="button" onClick={() => setRejectingBooking(b)} className="bg-[#b83828] hover:bg-[#a53022] text-white px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer">Tolak</button>
+                        <button
+                          type="button"
+                          disabled={actionLoadingId === b._id}
+                          onClick={() => handleApprove(b)}
+                          className="bg-[#24583b] hover:bg-[#1a442e] disabled:opacity-60 text-white px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer"
+                        >
+                          Setujui
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionLoadingId === b._id}
+                          onClick={() => setRejectingBooking(b)}
+                          className="bg-[#b83828] hover:bg-[#a53022] disabled:opacity-60 text-white px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer"
+                        >
+                          Tolak
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedBooking(b)}
+                          className="border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer"
+                        >
+                          Detail
+                        </button>
                       </div>
                     ) : (
                       <button type="button" onClick={() => setSelectedBooking(b)} className="border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 px-4 py-1.5 rounded-md text-xs font-semibold cursor-pointer">Detail</button>
@@ -241,7 +500,12 @@ export default function AdminBookingPage() {
             </tbody>
           </table>
         </div>
-        <PaginationBar currentPage={currentPage} onPageChange={setCurrentPage} />
+        <PaginationBar
+          currentPage={currentPage}
+          totalItems={totalBookings}
+          pageLimit={PAGE_LIMIT}
+          onPageChange={setCurrentPage}
+        />
       </div>
 
       {/* DETAIL MODAL */}
@@ -282,13 +546,20 @@ export default function AdminBookingPage() {
                   <span className={`inline-block px-3 py-1 rounded-full text-xs font-semibold ${getStatusBadge(selectedBooking.status)}`}>Status: {selectedBooking.status}</span>
                 </div>
               </div>
-              {selectedBooking.pembayaran === "Belum bayar" && (
+              {selectedBooking.pembayaran === "Belum bayar" && selectedBooking.status !== "Cancelled" && (
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 text-amber-800">
                     <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
                     <span>Customer belum menyelesaikan pembayaran.</span>
                   </div>
-                  <button type="button" onClick={() => handleMarkAsPaid(selectedBooking.kode)} className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-semibold cursor-pointer shrink-0">Tandai Lunas</button>
+                  <button
+                    type="button"
+                    disabled={actionLoadingId === selectedBooking._id}
+                    onClick={() => handleMarkAsPaid(selectedBooking)}
+                    className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white rounded-lg text-xs font-semibold cursor-pointer shrink-0"
+                  >
+                    Tandai Lunas
+                  </button>
                 </div>
               )}
             </div>
@@ -312,7 +583,14 @@ export default function AdminBookingPage() {
             </div>
             <div className="flex items-center gap-3 pt-2">
               <button type="button" onClick={() => setRejectingBooking(null)} className="flex-1 py-2.5 border border-gray-200 hover:bg-gray-100 text-gray-700 font-semibold rounded-xl text-xs cursor-pointer">Batal</button>
-              <button type="button" onClick={handleConfirmReject} className="flex-1 py-2.5 bg-[#b83828] hover:bg-[#a53022] text-white font-semibold rounded-xl text-xs cursor-pointer">Ya, Tolak Booking</button>
+              <button
+                type="button"
+                disabled={actionLoadingId === rejectingBooking._id}
+                onClick={handleConfirmReject}
+                className="flex-1 py-2.5 bg-[#b83828] hover:bg-[#a53022] disabled:opacity-60 text-white font-semibold rounded-xl text-xs cursor-pointer"
+              >
+                {actionLoadingId === rejectingBooking._id ? "Menolak..." : "Ya, Tolak Booking"}
+              </button>
             </div>
           </div>
         </div>

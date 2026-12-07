@@ -81,7 +81,9 @@ export default function Navbar({ searchQuery, onSearchChange }: NavbarProps = {}
 
   const handleLogout = () => {
     if (typeof window !== "undefined") {
+      localStorage.removeItem("camprent_token");
       localStorage.removeItem("camprent_user");
+      window.dispatchEvent(new Event("camprent_auth_change"));
     }
     router.push("/login");
   };

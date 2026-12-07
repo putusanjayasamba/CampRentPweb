@@ -4,6 +4,7 @@ export type AntreanFilter = "semua" | "pengambilan" | "pengembalian";
 export type KondisiFilter = "semua" | "Baik" | "Rusak Ringan" | "Rusak Berat" | "Hilang";
 
 export interface BookingOps {
+  _id?: string;
   kode: string;
   customer: string;
   alat: string;
@@ -14,6 +15,7 @@ export interface BookingOps {
 }
 
 export interface AntreanItem {
+  _id?: string;
   kode: string;
   customer: string;
   alat: string;
@@ -23,6 +25,7 @@ export interface AntreanItem {
 }
 
 export interface RiwayatItem {
+  _id?: string;
   kode: string;
   alat: string;
   customer: string;
@@ -30,6 +33,8 @@ export interface RiwayatItem {
   denda: number;
   diperiksa: string;
   tanggal: string;
+  lateHours?: number;
+  notes?: string;
 }
 
 export const INITIAL_STAFF_BOOKINGS: BookingOps[] = [

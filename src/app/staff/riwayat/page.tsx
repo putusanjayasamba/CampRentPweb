@@ -1,7 +1,14 @@
-﻿"use client";
+"use client";
 
-import React, { useState } from "react";
-import { INITIAL_STAFF_RIWAYAT, RiwayatItem, KondisiFilter } from "@/data/staffData";
+import React, { useState, useEffect, useCallback } from "react";
+import { RefreshCw } from "lucide-react";
+import { RiwayatItem, KondisiFilter } from "@/data/staffData";
+import { getAuthToken } from "@/data/auth";
+import {
+  ApiInspection,
+  authFetch,
+  mapApiInspectionToRiwayat,
+} from "@/data/bookingApi";
 
 function KondisiBadge({ kondisi }: { kondisi: RiwayatItem["kondisi"] }) {
   const styles: Record<RiwayatItem["kondisi"], string> = {
@@ -42,7 +49,58 @@ function RiwayatCard({ item }: { item: RiwayatItem }) {
 
 export default function RiwayatPage() {
   const [filter, setFilter] = useState<KondisiFilter>("semua");
-  const riwayat = INITIAL_STAFF_RIWAYAT;
+  const [riwayat, setRiwayat] = useState<RiwayatItem[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const loadInspections = useCallback(async () => {
+    const token = getAuthToken();
+    if (!token) {
+      setErrorMsg("Sesi staff belum aktif. Silakan login terlebih dahulu.");
+      setIsLoading(false);
+      return;
+    }
+    try {
+      const res = await authFetch("/api/v1/inspections");
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.message || "Gagal mengambil riwayat inspeksi.");
+        return;
+      }
+      const list = Array.isArray(json) ? (json as ApiInspection[]) : [];
+      setRiwayat(list.map(mapApiInspectionToRiwayat));
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg("Gagal terhubung ke server backend.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const handleRefresh = () => {
+    setIsLoading(true);
+    void loadInspections();
+  };
+
+  useEffect(() => {
+    let active = true;
+    const run = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadInspections();
+      }
+    };
+    void run();
+
+    const interval = setInterval(() => void loadInspections(), 10000);
+    const onFocus = () => void loadInspections();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [loadInspections]);
 
   const filtered = riwayat.filter((r) => {
     if (filter === "semua") return true;
@@ -89,23 +147,38 @@ export default function RiwayatPage() {
         </div>
 
         <div className="flex flex-col gap-3">
-          {filtered.length === 0 ? (
+          {isLoading ? (
+            <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs text-gray-400">
+              Memuat riwayat inspeksi...
+            </div>
+          ) : errorMsg ? (
+            <div className="bg-red-50 border border-red-200 rounded-xl p-6 text-center text-xs text-red-700 space-y-2">
+              <p>{errorMsg}</p>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                className="px-3 py-1.5 bg-[#1e5c36] text-white rounded-lg font-semibold cursor-pointer"
+              >
+                Coba Lagi
+              </button>
+            </div>
+          ) : filtered.length === 0 ? (
             <div className="bg-white border border-dashed border-gray-300 rounded-xl p-8 text-center text-xs text-gray-400">
               Tidak ada riwayat untuk filter ini.
             </div>
           ) : (
-            filtered.map((item) => <RiwayatCard key={item.kode} item={item} />)
+            filtered.map((item) => <RiwayatCard key={item._id || item.kode} item={item} />)
           )}
         </div>
       </div>
 
-      {/* ===== DESKTOP (hidden di bawah lg) — tidak diubah ===== */}
+      {/* ===== DESKTOP (hidden di bawah lg) ===== */}
       <div className="hidden lg:block space-y-6">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <h2 className="text-2xl font-bold text-gray-900">
             Riwayat Pengecekan Kondisi Alat
           </h2>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-2 items-center">
             {filterTabsDesktop.map(({ key, label }) => (
               <button
                 key={key}
@@ -120,8 +193,29 @@ export default function RiwayatPage() {
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={handleRefresh}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-white text-gray-700 border border-gray-200 hover:bg-gray-50 cursor-pointer"
+              title="Muat ulang riwayat inspeksi"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+            </button>
           </div>
         </div>
+
+        {errorMsg && (
+          <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between text-xs text-red-700">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={handleRefresh}
+              className="px-3 py-1.5 bg-[#1e5c36] text-white rounded-lg font-semibold cursor-pointer"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        )}
 
         <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
@@ -138,8 +232,14 @@ export default function RiwayatPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {filtered.map((item) => (
-                  <tr key={item.kode} className="hover:bg-gray-50/60 transition-colors">
+                {isLoading ? (
+                  <tr>
+                    <td colSpan={7} className="py-10 text-center text-xs text-gray-400">
+                      Memuat riwayat inspeksi...
+                    </td>
+                  </tr>
+                ) : filtered.map((item) => (
+                  <tr key={item._id || item.kode} className="hover:bg-gray-50/60 transition-colors">
                     <td className="py-4 px-5 font-bold text-gray-900">{item.kode}</td>
                     <td className="py-4 px-4 font-medium text-gray-800">{item.alat}</td>
                     <td className="py-4 px-4 text-gray-600">{item.customer}</td>
@@ -157,7 +257,7 @@ export default function RiwayatPage() {
                     <td className="py-4 px-5 text-gray-400">{item.tanggal}</td>
                   </tr>
                 ))}
-                {filtered.length === 0 && (
+                {!isLoading && filtered.length === 0 && (
                   <tr>
                     <td colSpan={7} className="py-10 text-center text-xs text-gray-400">
                       Tidak ada riwayat untuk filter ini.

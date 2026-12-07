@@ -1,4 +1,5 @@
 export interface BookingItem {
+  _id?: string;
   kode: string;
   customer: string;
   alat: string;
@@ -6,6 +7,14 @@ export interface BookingItem {
   total: number;
   pembayaran: "Belum bayar" | "Lunas";
   status: "Pending" | "Approved" | "Picked Up" | "Completed" | "Cancelled";
+  location?: string;
+  timeline?: {
+    title: string;
+    detail: string;
+    done: boolean;
+    at?: string;
+  }[];
+  createdAt?: string;
 }
 
 export interface EquipmentStockItem {

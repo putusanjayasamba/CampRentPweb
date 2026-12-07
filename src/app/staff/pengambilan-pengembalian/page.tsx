@@ -1,23 +1,44 @@
 "use client";
 
-import React, { useState } from "react";
-import { INITIAL_STAFF_BOOKINGS, BookingOps } from "@/data/staffData";
+import React, { useState, useEffect, useCallback } from "react";
+import { RefreshCw, CheckCircle, AlertCircle } from "lucide-react";
+import { BookingOps } from "@/data/staffData";
+import { getAuthToken } from "@/data/auth";
+import {
+  ApiBooking,
+  ApiBookingsResponse,
+  authFetch,
+  mapApiBookingToStaffOps,
+} from "@/data/bookingApi";
+
+interface ReturnSubmitPayload {
+  condition: "Baik" | "Rusak Ringan" | "Rusak Berat" | "Hilang";
+  lateHours: number;
+  fine: number;
+  notes: string;
+  checklist: {
+    accessoriesComplete: boolean;
+    noTears: boolean;
+    cleanAndDry: boolean;
+  };
+}
 
 // Panel Cek Kondisi Fisik (Pengembalian)
 interface ConditionPanelProps {
   booking: BookingOps;
-  onSave: (data: { kondisi: string; denda: number; catatan: string }) => void;
+  isSubmitting: boolean;
+  onSave: (data: ReturnSubmitPayload) => Promise<void>;
   onClose?: () => void;
 }
 
-function ConditionPanel({ booking, onSave, onClose }: ConditionPanelProps) {
-  const [kondisi, setKondisi] = useState<"Baik" | "Rusak Ringan" | "Rusak Berat" | "Hilang">("Rusak Ringan");
+function ConditionPanel({ booking, isSubmitting, onSave, onClose }: ConditionPanelProps) {
+  const [kondisi, setKondisi] = useState<"Baik" | "Rusak Ringan" | "Rusak Berat" | "Hilang">("Baik");
   const [kelengkapan, setKelengkapan] = useState(true);
   const [tidakSobekan, setTidakSobekan] = useState(true);
-  const [bersihKering, setBersihKering] = useState(false);
-  const [jamTerlambat, setJamTerlambat] = useState(1);
+  const [bersihKering, setBersihKering] = useState(true);
+  const [jamTerlambat, setJamTerlambat] = useState(0);
   const [catatan, setCatatan] = useState("");
-  const [saved, setSaved] = useState(false);
+  const [fineOverride, setFineOverride] = useState<number | null>(null);
 
   const estimasiNilai = booking.estimasiNilai;
   const totalSewa = booking.totalSewa;
@@ -31,22 +52,24 @@ function ConditionPanel({ booking, onSave, onClose }: ConditionPanelProps) {
 
   const dendaKeterlambatan = jamTerlambat > 0 ? Math.round(totalSewa * 0.1 * jamTerlambat) : 0;
   const totalDendaOtomatis = dendaKerusakan + dendaKeterlambatan;
-  const [dendaFinal, setDendaFinal] = useState<number>(totalDendaOtomatis);
-  const [prevDendaOtomatis, setPrevDendaOtomatis] = useState<number>(totalDendaOtomatis);
-
-  if (totalDendaOtomatis !== prevDendaOtomatis) {
-    setPrevDendaOtomatis(totalDendaOtomatis);
-    setDendaFinal(totalDendaOtomatis);
-  }
+  const dendaFinal = fineOverride !== null ? fineOverride : totalDendaOtomatis;
 
   const kondisiOptions: Array<"Baik" | "Rusak Ringan" | "Rusak Berat" | "Hilang"> = [
     "Baik", "Rusak Ringan", "Rusak Berat", "Hilang",
   ];
 
-  const handleSave = () => {
-    onSave({ kondisi, denda: dendaFinal, catatan });
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2000);
+  const handleSave = async () => {
+    await onSave({
+      condition: kondisi,
+      lateHours: jamTerlambat,
+      fine: dendaFinal,
+      notes: catatan,
+      checklist: {
+        accessoriesComplete: kelengkapan,
+        noTears: tidakSobekan,
+        cleanAndDry: bersihKering,
+      },
+    });
   };
 
   return (
@@ -83,7 +106,10 @@ function ConditionPanel({ booking, onSave, onClose }: ConditionPanelProps) {
             <button
               key={k}
               type="button"
-              onClick={() => setKondisi(k)}
+              onClick={() => {
+                setKondisi(k);
+                setFineOverride(null);
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all cursor-pointer ${
                 kondisi === k
                   ? k === "Baik"
@@ -127,7 +153,10 @@ function ConditionPanel({ booking, onSave, onClose }: ConditionPanelProps) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setJamTerlambat(Math.max(0, jamTerlambat - 1))}
+            onClick={() => {
+              setJamTerlambat(Math.max(0, jamTerlambat - 1));
+              setFineOverride(null);
+            }}
             className="w-7 h-7 rounded-lg border border-gray-300 flex items-center justify-center text-gray-600 hover:bg-gray-100 cursor-pointer font-bold text-base"
           >
             -
@@ -135,7 +164,10 @@ function ConditionPanel({ booking, onSave, onClose }: ConditionPanelProps) {
           <span className="font-bold text-gray-900 w-6 text-center">{jamTerlambat}</span>
           <button
             type="button"
-            onClick={() => setJamTerlambat(jamTerlambat + 1)}
+            onClick={() => {
+              setJamTerlambat(jamTerlambat + 1);
+              setFineOverride(null);
+            }}
             className="w-7 h-7 rounded-lg border border-gray-300 flex items-center justify-center text-gray-600 hover:bg-gray-100 cursor-pointer font-bold text-base"
           >
             +
@@ -191,8 +223,9 @@ function ConditionPanel({ booking, onSave, onClose }: ConditionPanelProps) {
         <p className="text-xs font-semibold text-gray-600 mb-1.5">Denda final (Rp) — bisa disesuaikan</p>
         <input
           type="number"
+          min={0}
           value={dendaFinal}
-          onChange={(e) => setDendaFinal(Number(e.target.value))}
+          onChange={(e) => setFineOverride(Math.max(0, Number(e.target.value) || 0))}
           className="w-full border border-gray-200 rounded-lg px-3 py-2 text-xs text-gray-800 font-bold focus:outline-none focus:border-[#1e5c36]"
         />
       </div>
@@ -202,14 +235,11 @@ function ConditionPanel({ booking, onSave, onClose }: ConditionPanelProps) {
       <div className="px-5 pb-5 pt-3 shrink-0 border-t border-gray-100">
         <button
           type="button"
-          onClick={handleSave}
-          className={`w-full py-3 rounded-xl text-sm font-bold transition-all cursor-pointer ${
-            saved
-              ? "bg-emerald-700 text-white"
-              : "bg-[#1e5c36] hover:bg-[#164327] text-white"
-          }`}
+          disabled={isSubmitting}
+          onClick={() => void handleSave()}
+          className="w-full py-3 rounded-xl text-sm font-bold transition-all cursor-pointer bg-[#1e5c36] hover:bg-[#164327] disabled:opacity-60 text-white"
         >
-          {saved ? "✓ Berhasil Disimpan!" : "Simpan & Tandai Completed"}
+          {isSubmitting ? "Menyimpan Inspeksi..." : "Simpan & Tandai Completed"}
         </button>
       </div>
     </div>
@@ -281,17 +311,107 @@ function BookingCard({
 }
 
 export default function PengambilanPengembalianPage() {
-  const [bookings, setBookings] = useState<BookingOps[]>(INITIAL_STAFF_BOOKINGS);
+  const [bookings, setBookings] = useState<BookingOps[]>([]);
   const [selectedBooking, setSelectedBooking] = useState<BookingOps | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [actionLoadingId, setActionLoadingId] = useState<string | null>(null);
+  const [isSubmittingReturn, setIsSubmittingReturn] = useState(false);
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
-  const handleSaveCondition = () => {
-    if (!selectedBooking) return;
-    setBookings((prev) =>
-      prev.map((b) => (b.kode === selectedBooking.kode ? { ...b, status: "Completed" } : b))
-    );
-    setSelectedBooking(null);
-    setMobileSheetOpen(false);
+  const showToast = (message: string, type: "success" | "error" = "success") => {
+    setToast({ type, message });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const loadBookings = useCallback(async () => {
+    const token = getAuthToken();
+    if (!token) {
+      setErrorMsg("Sesi staff belum aktif. Silakan login menggunakan akun staff.");
+      setIsLoading(false);
+      return;
+    }
+
+    try {
+      const res = await authFetch("/api/v1/bookings?limit=50");
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.message || "Gagal mengambil daftar booking operasional.");
+        return;
+      }
+
+      const rawList = (json as ApiBookingsResponse).data || [];
+      const staffRelevant = rawList.filter((b) =>
+        ["Approved", "Picked Up", "Completed"].includes(b.status)
+      );
+      setBookings(staffRelevant.map(mapApiBookingToStaffOps));
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg("Gagal terhubung ke server backend.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const handleManualRefresh = () => {
+    setIsLoading(true);
+    void loadBookings();
+  };
+
+  useEffect(() => {
+    let active = true;
+    const run = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadBookings();
+      }
+    };
+    void run();
+
+    const interval = setInterval(() => void loadBookings(), 8000);
+    const onFocus = () => void loadBookings();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [loadBookings]);
+
+  const handleSaveCondition = async (payload: ReturnSubmitPayload) => {
+    if (!selectedBooking || !selectedBooking._id) return;
+
+    setIsSubmittingReturn(true);
+    try {
+      const res = await authFetch(`/api/v1/bookings/${selectedBooking._id}/return`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+
+      if (!res.ok) {
+        showToast(json.message || "Gagal menyimpan hasil inspeksi.", "error");
+        return;
+      }
+
+      setBookings((prev) =>
+        prev.map((b) =>
+          b.kode === selectedBooking.kode ? { ...b, status: "Completed" } : b
+        )
+      );
+      const savedFine = Number(json.fine || 0);
+      showToast(
+        `Pengembalian ${selectedBooking.kode} selesai! Denda tercatat: Rp ${savedFine.toLocaleString("id-ID")}`
+      );
+      setSelectedBooking(null);
+      setMobileSheetOpen(false);
+      void loadBookings();
+    } catch {
+      showToast("Gagal terhubung ke server backend.", "error");
+    } finally {
+      setIsSubmittingReturn(false);
+    }
   };
 
   const handleTerimaKembali = (booking: BookingOps) => {
@@ -299,10 +419,29 @@ export default function PengambilanPengembalianPage() {
     setMobileSheetOpen(true);
   };
 
-  const handleVerifikasiPengambilan = (kode: string) => {
-    setBookings((prev) =>
-      prev.map((item) => (item.kode === kode ? { ...item, status: "Picked Up" } : item))
-    );
+  const handleVerifikasiPengambilan = async (booking: BookingOps) => {
+    if (!booking._id) return;
+    setActionLoadingId(booking._id);
+    try {
+      const res = await authFetch(`/api/v1/bookings/${booking._id}/pickup`, {
+        method: "PATCH",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json.message || "Gagal memverifikasi pengambilan alat.", "error");
+        return;
+      }
+
+      const updatedOps = mapApiBookingToStaffOps(json as ApiBooking);
+      setBookings((prev) =>
+        prev.map((item) => (item.kode === updatedOps.kode ? updatedOps : item))
+      );
+      showToast(`Pengambilan ${booking.kode} berhasil diverifikasi (Picked Up)!`);
+    } catch {
+      showToast("Gagal terhubung ke server backend.", "error");
+    } finally {
+      setActionLoadingId(null);
+    }
   };
 
   const handleClosePanel = () => {
@@ -312,11 +451,37 @@ export default function PengambilanPengembalianPage() {
 
   return (
     <div className="flex flex-col lg:flex-row gap-6 h-full">
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed top-5 right-5 z-50 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-xs font-medium ${
+            toast.type === "error" ? "bg-[#b83828]" : "bg-[#1e5c36]"
+          }`}
+        >
+          {toast.type === "error" ? (
+            <AlertCircle className="w-4 h-4 text-red-200" />
+          ) : (
+            <CheckCircle className="w-4 h-4 text-emerald-300" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
+
       {/* ======== Kiri: Header + Daftar ======== */}
       <div className="flex-1 min-w-0 space-y-5">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:justify-between">
-          <h2 className="text-xl sm:text-2xl font-bold text-gray-900">Kelola Status Pesanan</h2>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-xl sm:text-2xl font-bold text-gray-900">Kelola Status Pesanan</h2>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-lg transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+              <span>Muat Ulang</span>
+            </button>
+          </div>
 
           {/* Status flow pills */}
           <div className="flex items-center gap-1.5 text-xs flex-wrap">
@@ -334,17 +499,40 @@ export default function PengambilanPengembalianPage() {
           </div>
         </div>
 
+        {errorMsg && (
+          <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between gap-3 text-xs text-red-700">
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              className="px-3 py-1.5 bg-[#1e5c36] text-white rounded-lg font-semibold cursor-pointer shrink-0"
+            >
+              Coba Lagi
+            </button>
+          </div>
+        )}
+
         {/* ---- Mobile: Kartu (hidden di lg ke atas) ---- */}
         <div className="flex flex-col gap-3 lg:hidden">
-          {bookings.map((b) => (
-            <BookingCard
-              key={b.kode}
-              booking={b}
-              isSelected={selectedBooking?.kode === b.kode}
-              onVerifikasiPengambilan={() => handleVerifikasiPengambilan(b.kode)}
-              onTerimaKembali={() => handleTerimaKembali(b)}
-            />
-          ))}
+          {isLoading ? (
+            <div className="bg-white border border-gray-200 rounded-xl p-8 text-center text-xs text-gray-400">
+              Memuat data operasional staff...
+            </div>
+          ) : bookings.length === 0 ? (
+            <div className="bg-white border border-dashed border-gray-300 rounded-xl p-8 text-center text-xs text-gray-400">
+              Belum ada booking yang siap diambil atau dikembalikan.
+            </div>
+          ) : (
+            bookings.map((b) => (
+              <BookingCard
+                key={b.kode}
+                booking={b}
+                isSelected={selectedBooking?.kode === b.kode}
+                onVerifikasiPengambilan={() => void handleVerifikasiPengambilan(b)}
+                onTerimaKembali={() => handleTerimaKembali(b)}
+              />
+            ))
+          )}
         </div>
 
         {/* ---- Desktop: Tabel (hidden di bawah lg) ---- */}
@@ -362,57 +550,74 @@ export default function PengambilanPengembalianPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {bookings.map((b) => (
-                  <tr
-                    key={b.kode}
-                    className={`transition-colors ${
-                      selectedBooking?.kode === b.kode
-                        ? "bg-emerald-50/60"
-                        : "hover:bg-gray-50/60"
-                    }`}
-                  >
-                    <td className="py-4 px-5 font-bold text-gray-900">{b.kode}</td>
-                    <td className="py-4 px-4 text-gray-800">{b.customer}</td>
-                    <td className="py-4 px-4 text-gray-600">{b.alat}</td>
-                    <td className="py-4 px-4 text-gray-500">{b.jadwal}</td>
-                    <td className="py-4 px-4">
-                      <span
-                        className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                          b.status === "Approved"
-                            ? "bg-[#e0f2e9] text-[#1e5c36]"
-                            : b.status === "Picked Up"
-                            ? "bg-orange-50 text-orange-600"
-                            : "bg-gray-100 text-gray-500"
-                        }`}
-                      >
-                        {b.status}
-                      </span>
-                    </td>
-                    <td className="py-4 px-5">
-                      {b.status === "Approved" && (
-                        <button
-                          type="button"
-                          onClick={() => handleVerifikasiPengambilan(b.kode)}
-                          className="px-3 py-1.5 rounded-lg bg-[#1e5c36] hover:bg-[#164327] text-white text-xs font-semibold transition-colors cursor-pointer"
-                        >
-                          Verifikasi Pengambilan
-                        </button>
-                      )}
-                      {b.status === "Picked Up" && (
-                        <button
-                          type="button"
-                          onClick={() => handleTerimaKembali(b)}
-                          className="px-3 py-1.5 rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-semibold transition-colors cursor-pointer"
-                        >
-                          Terima Pengembalian
-                        </button>
-                      )}
-                      {b.status === "Completed" && (
-                        <span className="text-gray-400 text-xs">—</span>
-                      )}
+                {isLoading ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-xs text-gray-400">
+                      Memuat data operasional staff...
                     </td>
                   </tr>
-                ))}
+                ) : bookings.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-12 text-center text-xs text-gray-400">
+                      Belum ada booking berstatus Approved, Picked Up, atau Completed.
+                    </td>
+                  </tr>
+                ) : (
+                  bookings.map((b) => (
+                    <tr
+                      key={b.kode}
+                      className={`transition-colors ${
+                        selectedBooking?.kode === b.kode
+                          ? "bg-emerald-50/60"
+                          : "hover:bg-gray-50/60"
+                      }`}
+                    >
+                      <td className="py-4 px-5 font-bold text-gray-900">{b.kode}</td>
+                      <td className="py-4 px-4 text-gray-800">{b.customer}</td>
+                      <td className="py-4 px-4 text-gray-600">{b.alat}</td>
+                      <td className="py-4 px-4 text-gray-500">{b.jadwal}</td>
+                      <td className="py-4 px-4">
+                        <span
+                          className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                            b.status === "Approved"
+                              ? "bg-[#e0f2e9] text-[#1e5c36]"
+                              : b.status === "Picked Up"
+                              ? "bg-orange-50 text-orange-600"
+                              : "bg-gray-100 text-gray-500"
+                          }`}
+                        >
+                          {b.status}
+                        </span>
+                      </td>
+                      <td className="py-4 px-5">
+                        {b.status === "Approved" && (
+                          <button
+                            type="button"
+                            disabled={actionLoadingId === b._id}
+                            onClick={() => void handleVerifikasiPengambilan(b)}
+                            className="px-3 py-1.5 rounded-lg bg-[#1e5c36] hover:bg-[#164327] disabled:opacity-60 text-white text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            {actionLoadingId === b._id
+                              ? "Memproses..."
+                              : "Verifikasi Pengambilan"}
+                          </button>
+                        )}
+                        {b.status === "Picked Up" && (
+                          <button
+                            type="button"
+                            onClick={() => handleTerimaKembali(b)}
+                            className="px-3 py-1.5 rounded-lg bg-[#f97316] hover:bg-[#ea580c] text-white text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Terima Pengembalian
+                          </button>
+                        )}
+                        {b.status === "Completed" && (
+                          <span className="text-gray-400 text-xs">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -428,6 +633,7 @@ export default function PengambilanPengembalianPage() {
           <ConditionPanel
             key={selectedBooking.kode}
             booking={selectedBooking}
+            isSubmitting={isSubmittingReturn}
             onSave={handleSaveCondition}
           />
         ) : (
@@ -460,6 +666,7 @@ export default function PengambilanPengembalianPage() {
             <ConditionPanel
               key={selectedBooking.kode}
               booking={selectedBooking}
+              isSubmitting={isSubmittingReturn}
               onSave={handleSaveCondition}
               onClose={handleClosePanel}
             />
