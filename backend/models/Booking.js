@@ -97,6 +97,14 @@ const bookingSchema = new mongoose.Schema(
       enum: ["Belum bayar", "Lunas"],
       default: "Belum bayar",
     },
+    paymentMethod: {
+      type: String,
+      enum: ["Cash", "Transfer Bank", "QRIS"],
+      default: "Cash",
+    },
+    paidAt: {
+      type: Date,
+    },
     status: {
       type: String,
       enum: ["Pending", "Approved", "Picked Up", "Completed", "Cancelled"],

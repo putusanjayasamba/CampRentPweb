@@ -20,18 +20,44 @@ export interface Product {
   specs: ProductSpec[];
 }
 
+export interface BookingLineItem {
+  name: string;
+  qty: number;
+  pricePerDay: number;
+  subtotal: number;
+}
+
+export interface BookingInspectionSummary {
+  condition: string;
+  lateHours: number;
+  fine: number;
+  notes?: string;
+  inspectedAt?: string;
+}
+
+export type PaymentMethodType = "Cash" | "Transfer Bank" | "QRIS";
+
 export interface BookingRecord {
   _id?: string;
   code: string;
+  customerName?: string;
+  customerEmail?: string;
   items: string;
+  lineItems?: BookingLineItem[];
   shortItems?: string;
   detailItems?: string;
   period: string;
   startDate: string;
   endDate: string;
+  rentalDays?: number;
   location: string;
   total: number;
+  fine?: number;
+  grandTotal?: number;
+  inspection?: BookingInspectionSummary | null;
   paymentStatus?: "Belum bayar" | "Lunas";
+  paymentMethod?: PaymentMethodType;
+  paidAt?: string;
   status: "Pending" | "Approved" | "Picked Up" | "Completed" | "Cancelled";
   timeline: {
     title: string;

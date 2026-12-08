@@ -11,6 +11,49 @@ const DAMAGE_RATE_MAP = {
   Hilang: 1,
 };
 
+const VALID_PAYMENT_METHODS = ["Cash", "Transfer Bank", "QRIS"];
+
+// Helper menyematkan informasi denda & inspeksi ke dokumen booking tanpa mengubah skema asli
+const enrichBookingsWithInspection = async (bookingsInput) => {
+  const isArray = Array.isArray(bookingsInput);
+  const list = isArray ? bookingsInput : [bookingsInput];
+  if (list.length === 0) return isArray ? [] : null;
+
+  const ids = list.map((b) => b._id);
+  const inspections = await Inspection.find({ booking_id: { $in: ids } }).select(
+    "booking_id condition lateHours fine notes inspectedAt"
+  );
+
+  const inspMap = new Map();
+  for (const insp of inspections) {
+    inspMap.set(insp.booking_id.toString(), insp);
+  }
+
+  const enriched = list.map((b) => {
+    const obj = typeof b.toObject === "function" ? b.toObject() : { ...b };
+    const insp = inspMap.get(obj._id.toString()) || null;
+    const fine = insp ? Number(insp.fine) || 0 : 0;
+    const totalPrice = Number(obj.totalPrice) || 0;
+    return {
+      ...obj,
+      paymentMethod: obj.paymentMethod || "Cash",
+      fine,
+      grandTotal: totalPrice + fine,
+      inspection: insp
+        ? {
+            condition: insp.condition,
+            lateHours: insp.lateHours,
+            fine,
+            notes: insp.notes || "",
+            inspectedAt: insp.inspectedAt,
+          }
+        : null,
+    };
+  });
+
+  return isArray ? enriched : enriched[0];
+};
+
 // Format waktu singkat untuk catatan timeline (mis. "07 Des 2026, 22:15")
 const formatTimelineTimestamp = (date = new Date()) => {
   const months = [
@@ -106,12 +149,14 @@ const getBookings = async (req, res) => {
     const skip = (pageNum - 1) * limitNum;
 
     const total = await Booking.countDocuments(filter);
-    const data = await Booking.find(filter)
+    const rawData = await Booking.find(filter)
       .populate("user_id", "name email")
       .populate("items.equipment_id", "totalValue")
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limitNum);
+
+    const data = await enrichBookingsWithInspection(rawData);
 
     return res.status(200).json({
       data,
@@ -128,7 +173,14 @@ const getBookings = async (req, res) => {
 // @route   POST /api/v1/bookings
 const createBooking = async (req, res) => {
   try {
-    const { items, startDate, endDate, location } = req.body;
+    const { items, startDate, endDate, location, paymentMethod } = req.body;
+
+    const chosenPaymentMethod = paymentMethod || "Cash";
+    if (!VALID_PAYMENT_METHODS.includes(chosenPaymentMethod)) {
+      return res.status(400).json({
+        message: "Metode pembayaran harus Cash, Transfer Bank, atau QRIS",
+      });
+    }
 
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({ message: "Minimal 1 alat harus dipilih untuk booking" });
@@ -227,6 +279,7 @@ const createBooking = async (req, res) => {
       location: (location && location.trim()) || "Kantor CampRent, Denpasar",
       totalPrice,
       paymentStatus: "Belum bayar",
+      paymentMethod: chosenPaymentMethod,
       status: "Pending",
       timeline: [
         {
@@ -277,7 +330,8 @@ const getBookingById = async (req, res) => {
       return res.status(403).json({ message: "Akses ditolak: booking milik pengguna lain" });
     }
 
-    return res.status(200).json(booking);
+    const enriched = await enrichBookingsWithInspection(booking);
+    return res.status(200).json(enriched);
   } catch (error) {
     return res.status(500).json({ message: error.message || "Gagal mengambil detail booking" });
   }
@@ -318,7 +372,8 @@ const cancelBooking = async (req, res) => {
     );
 
     const updated = await booking.save();
-    return res.status(200).json(updated);
+    const enriched = await enrichBookingsWithInspection(updated);
+    return res.status(200).json(enriched);
   } catch (error) {
     return res.status(500).json({ message: error.message || "Gagal membatalkan booking" });
   }
@@ -349,7 +404,8 @@ const approveBooking = async (req, res) => {
     );
 
     const updated = await booking.save();
-    return res.status(200).json(updated);
+    const enriched = await enrichBookingsWithInspection(updated);
+    return res.status(200).json(enriched);
   } catch (error) {
     return res.status(500).json({ message: error.message || "Gagal menyetujui booking" });
   }
@@ -380,7 +436,8 @@ const rejectBooking = async (req, res) => {
     );
 
     const updated = await booking.save();
-    return res.status(200).json(updated);
+    const enriched = await enrichBookingsWithInspection(updated);
+    return res.status(200).json(enriched);
   } catch (error) {
     return res.status(500).json({ message: error.message || "Gagal menolak booking" });
   }
@@ -401,9 +458,21 @@ const payBooking = async (req, res) => {
       });
     }
 
+    const { paymentMethod } = req.body || {};
+    if (paymentMethod !== undefined) {
+      if (!VALID_PAYMENT_METHODS.includes(paymentMethod)) {
+        return res.status(400).json({
+          message: "Metode pembayaran harus Cash, Transfer Bank, atau QRIS",
+        });
+      }
+      booking.paymentMethod = paymentMethod;
+    }
+
     booking.paymentStatus = "Lunas";
+    booking.paidAt = new Date();
     const updated = await booking.save();
-    return res.status(200).json(updated);
+    const enriched = await enrichBookingsWithInspection(updated);
+    return res.status(200).json(enriched);
   } catch (error) {
     return res.status(500).json({ message: error.message || "Gagal memperbarui status pembayaran" });
   }
@@ -434,7 +503,8 @@ const pickupBooking = async (req, res) => {
     );
 
     const updated = await booking.save();
-    return res.status(200).json(updated);
+    const enriched = await enrichBookingsWithInspection(updated);
+    return res.status(200).json(enriched);
   } catch (error) {
     return res.status(500).json({ message: error.message || "Gagal mencatat pengambilan alat" });
   }

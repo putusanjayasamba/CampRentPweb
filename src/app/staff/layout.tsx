@@ -3,6 +3,7 @@
 import React from "react";
 import { usePathname } from "next/navigation";
 import Sidebar, { SidebarItem } from "@/components/Sidebar";
+import PanelAccountMenu from "@/components/PanelAccountMenu";
 
 export default function StaffLayout({
   children,
@@ -52,17 +53,12 @@ export default function StaffLayout({
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-h-screen min-w-0">
         {/* Top Header — desktop only */}
-        <header className="hidden lg:flex bg-white border-b border-gray-200 px-8 py-4 items-center justify-between shrink-0">
+        <header className="hidden lg:flex bg-white border-b border-gray-200 px-8 py-4 items-center justify-between shrink-0 sticky top-0 z-20">
           <h1 className="font-semibold text-gray-800 text-sm">
             {getPageTitle()}
           </h1>
 
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-gray-700 font-medium">Putu Sanjaya</span>
-            <div className="w-8 h-8 rounded-full bg-[#1e5c36] flex items-center justify-center">
-              <span className="text-xs font-bold text-white">PS</span>
-            </div>
-          </div>
+          <PanelAccountMenu role="staff" items={staffNavItems} />
         </header>
 
         {/* Content Body */}

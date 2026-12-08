@@ -1,8 +1,15 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
-import { Search, X, Plus } from "lucide-react";
-import { INITIAL_STOCK_ITEMS, EquipmentStockItem } from "@/data/adminData";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { Search, X, Plus, RefreshCw, CheckCircle, AlertCircle } from "lucide-react";
+import { EquipmentStockItem } from "@/data/adminData";
+import { getAuthToken } from "@/data/auth";
+import {
+  ApiEquipment,
+  ApiEquipmentResponse,
+  authFetch,
+  mapApiEquipmentToStockItem,
+} from "@/data/bookingApi";
 
 function getStatusBadge(status: EquipmentStockItem["status"]) {
   switch (status) {
@@ -74,6 +81,14 @@ function ItemIcon({
     );
   }
 
+  if (category === "Carrier" || iconType === "carrier") {
+    return (
+      <div className="w-8 h-8 rounded-lg bg-[#ede9fe] flex items-center justify-center shrink-0">
+        <span className="text-sm">🎒</span>
+      </div>
+    );
+  }
+
   return (
     <div className="w-8 h-8 rounded-lg bg-[#e2e8f0] flex items-center justify-center shrink-0">
       <svg
@@ -91,9 +106,13 @@ function ItemIcon({
 }
 
 export default function AdminStokPage() {
-  const [stockItems, setStockItems] = useState<EquipmentStockItem[]>(INITIAL_STOCK_ITEMS);
+  const [stockItems, setStockItems] = useState<EquipmentStockItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>("Semua");
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [toast, setToast] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   // Modal form states (Tambah / Edit)
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -106,6 +125,7 @@ export default function AdminStokPage() {
   const [formPrice, setFormPrice] = useState<number | string>(95000);
   const [formValue, setFormValue] = useState<number | string>(850000);
   const [formDescription, setFormDescription] = useState("");
+  const [formImage, setFormImage] = useState("");
   const [formTags, setFormTags] = useState<string[]>(["family", "waterproof"]);
   const [isAddingTag, setIsAddingTag] = useState(false);
   const [newTagInput, setNewTagInput] = useState("");
@@ -113,7 +133,56 @@ export default function AdminStokPage() {
   // Modal delete states
   const [itemToDelete, setItemToDelete] = useState<EquipmentStockItem | null>(null);
 
-  const categories = ["Semua", "Tenda", "Cooking", "Sleeping Gear", "Lighting"];
+  const categories = ["Semua", "Tenda", "Cooking", "Sleeping Gear", "Lighting", "Carrier"];
+
+  const showToast = (message: string, type: "success" | "error" = "success") => {
+    setToast({ type, message });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const loadEquipment = useCallback(async () => {
+    try {
+      const res = await authFetch("/api/v1/equipment?limit=100");
+      const json = await res.json();
+      if (!res.ok) {
+        setErrorMsg(json.message || "Gagal mengambil data stok alat.");
+        return;
+      }
+
+      const list = (json as ApiEquipmentResponse).data || [];
+      setStockItems(list.map(mapApiEquipmentToStockItem));
+      setErrorMsg(null);
+    } catch {
+      setErrorMsg("Gagal terhubung ke server backend.");
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  const handleRefresh = () => {
+    setIsLoading(true);
+    void loadEquipment();
+  };
+
+  useEffect(() => {
+    let active = true;
+    const run = async () => {
+      await Promise.resolve();
+      if (active) {
+        await loadEquipment();
+      }
+    };
+    void run();
+
+    const interval = setInterval(() => void loadEquipment(), 12000);
+    const onFocus = () => void loadEquipment();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [loadEquipment]);
 
   const filteredItems = useMemo(() => {
     return stockItems.filter((item) => {
@@ -136,6 +205,7 @@ export default function AdminStokPage() {
     setFormPrice(95000);
     setFormValue(850000);
     setFormDescription("Tenda luas untuk keluarga, double layer, anti air 3000 mm.");
+    setFormImage("");
     setFormTags(["family", "waterproof"]);
     setIsAddingTag(false);
     setNewTagInput("");
@@ -150,68 +220,72 @@ export default function AdminStokPage() {
     setFormStock(item.stock);
     setFormPrice(item.pricePerDay);
     setFormValue(item.totalValue);
-    setFormDescription(
-      item.description || "Tenda luas untuk keluarga, double layer, anti air 3000 mm."
-    );
-    setFormTags(item.tags && item.tags.length > 0 ? item.tags : ["family", "waterproof"]);
+    setFormDescription(item.description || "");
+    setFormImage(item.image || "");
+    setFormTags(item.tags && item.tags.length > 0 ? item.tags : []);
     setIsAddingTag(false);
     setNewTagInput("");
     setIsFormModalOpen(true);
   };
 
-  // Save Add / Edit
-  const handleSaveForm = (e: React.FormEvent) => {
+  // Save Add / Edit to MongoDB
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    const stockNum = Number(formStock);
-    const priceNum = Number(formPrice);
-    const valueNum = Number(formValue);
-    const status: EquipmentStockItem["status"] =
-      stockNum > 5 ? "Tersedia" : stockNum > 0 ? "Menipis" : "Habis";
-
-    if (editingItem) {
-      // Update existing item
-      setStockItems((prev) =>
-        prev.map((item) =>
-          item.idDoc === editingItem.idDoc
-            ? {
-                ...item,
-                name: formName,
-                category: formCategory,
-                stock: stockNum,
-                pricePerDay: priceNum,
-                totalValue: valueNum,
-                description: formDescription,
-                tags: formTags,
-                status,
-              }
-            : item
-        )
-      );
-    } else {
-      // Add new item
-      const newItem: EquipmentStockItem = {
-        idDoc: `6500a1b2c3d4...${Math.floor(1000 + Math.random() * 9000)}`,
-        name: formName || "Tenda Dome 6 Orang",
-        category: formCategory,
-        stock: stockNum,
-        pricePerDay: priceNum,
-        totalValue: valueNum,
-        description: formDescription,
-        tags: formTags,
-        status,
-        iconType:
-          formCategory === "Tenda"
-            ? "tent"
-            : formCategory === "Sleeping Gear"
-            ? "sleeping"
-            : formCategory === "Cooking"
-            ? "stove"
-            : "light",
-      };
-      setStockItems((prev) => [newItem, ...prev]);
+    const token = getAuthToken();
+    if (!token) {
+      showToast("Sesi admin belum aktif. Silakan login kembali.", "error");
+      return;
     }
 
-    setIsFormModalOpen(false);
+    const payload = {
+      name: formName.trim(),
+      category: formCategory,
+      stock: Number(formStock),
+      pricePerDay: Number(formPrice),
+      totalValue: Number(formValue),
+      description: formDescription.trim(),
+      tags: formTags,
+      image: formImage.trim(),
+    };
+
+    setIsSubmitting(true);
+    try {
+      if (editingItem && editingItem._id) {
+        const res = await authFetch(`/api/v1/equipment/${editingItem._id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          showToast(json.message || "Gagal memperbarui data alat.", "error");
+          return;
+        }
+        const updated = mapApiEquipmentToStockItem(json as ApiEquipment);
+        setStockItems((prev) =>
+          prev.map((item) => (item._id === updated._id ? updated : item))
+        );
+        showToast(`Data alat '${updated.name}' berhasil diperbarui!`);
+      } else {
+        const res = await authFetch("/api/v1/equipment", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          showToast(json.message || "Gagal menambahkan alat baru.", "error");
+          return;
+        }
+        const created = mapApiEquipmentToStockItem(json as ApiEquipment);
+        setStockItems((prev) => [created, ...prev]);
+        showToast(`Alat baru '${created.name}' berhasil disimpan ke MongoDB!`);
+      }
+
+      setIsFormModalOpen(false);
+    } catch {
+      showToast("Gagal terhubung ke server backend.", "error");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   // Add tag chip
@@ -228,16 +302,48 @@ export default function AdminStokPage() {
     setFormTags((prev) => prev.filter((t) => t !== tagToRemove));
   };
 
-  // Confirm delete
-  const handleConfirmDelete = () => {
-    if (itemToDelete) {
-      setStockItems((prev) => prev.filter((item) => item.idDoc !== itemToDelete.idDoc));
+  // Confirm delete from MongoDB
+  const handleConfirmDelete = async () => {
+    if (!itemToDelete || !itemToDelete._id) return;
+    setIsSubmitting(true);
+    try {
+      const res = await authFetch(`/api/v1/equipment/${itemToDelete._id}`, {
+        method: "DELETE",
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json.message || "Gagal menghapus alat.", "error");
+        return;
+      }
+
+      setStockItems((prev) => prev.filter((item) => item._id !== itemToDelete._id));
+      showToast(`Alat '${itemToDelete.name}' telah dihapus dari database.`);
       setItemToDelete(null);
+    } catch {
+      showToast("Gagal terhubung ke server backend.", "error");
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
     <div className="space-y-4 sm:space-y-6 max-w-7xl mx-auto pb-10">
+      {/* Toast */}
+      {toast && (
+        <div
+          className={`fixed top-5 right-5 z-50 text-white px-4 py-3 rounded-xl shadow-lg flex items-center gap-2 text-xs font-medium ${
+            toast.type === "error" ? "bg-[#b83828]" : "bg-[#1b4332]"
+          }`}
+        >
+          {toast.type === "error" ? (
+            <AlertCircle className="w-4 h-4 text-red-200" />
+          ) : (
+            <CheckCircle className="w-4 h-4 text-emerald-400" />
+          )}
+          <span>{toast.message}</span>
+        </div>
+      )}
+
       {/* Title & Action Button */}
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-xl sm:text-2xl font-bold text-gray-900 tracking-tight">
@@ -245,16 +351,41 @@ export default function AdminStokPage() {
           <span className="hidden lg:inline">Manajemen Stok Alat</span>
         </h1>
 
-        <button
-          type="button"
-          onClick={handleOpenAdd}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 sm:px-4 sm:py-2 bg-[#286043] hover:bg-[#1e4a33] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer shadow-xs shrink-0"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span className="lg:hidden">Tambah</span>
-          <span className="hidden lg:inline">Tambah Alat</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 sm:py-2 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer shadow-xs shrink-0"
+            title="Muat ulang stok alat"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">Muat Ulang</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenAdd}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 sm:px-4 sm:py-2 bg-[#286043] hover:bg-[#1e4a33] text-white text-xs sm:text-sm font-semibold rounded-lg transition-colors cursor-pointer shadow-xs shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="lg:hidden">Tambah</span>
+            <span className="hidden lg:inline">Tambah Alat</span>
+          </button>
+        </div>
       </div>
+
+      {errorMsg && (
+        <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-center justify-between gap-3 text-xs text-red-700">
+          <span>{errorMsg}</span>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="px-3 py-1.5 bg-[#286043] text-white rounded-lg font-semibold cursor-pointer shrink-0"
+          >
+            Coba Lagi
+          </button>
+        </div>
+      )}
 
       {/* Search Input & Category Filters: sebaris horizontal di desktop, bertumpuk di mobile */}
       <div className="flex flex-col lg:flex-row lg:items-center gap-3">
@@ -291,7 +422,11 @@ export default function AdminStokPage() {
 
       {/* ── MOBILE VIEW: CARD LIST (< lg) ── */}
       <div className="space-y-3 lg:hidden">
-        {filteredItems.length === 0 ? (
+        {isLoading ? (
+          <div className="bg-white rounded-2xl border border-gray-200/80 p-8 text-center text-gray-500 text-xs">
+            Memuat data alat dari MongoDB...
+          </div>
+        ) : filteredItems.length === 0 ? (
           <div className="bg-white rounded-2xl border border-gray-200/80 p-8 text-center text-gray-500 text-xs">
             Tidak ada alat yang cocok dengan filter atau pencarian.
           </div>
@@ -409,100 +544,83 @@ export default function AdminStokPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100 font-normal">
-              {filteredItems.map((item) => (
-                <tr key={item.idDoc} className="hover:bg-gray-50/70 transition-colors">
-                  <td className="py-4 px-6 text-gray-500 font-mono text-xs whitespace-nowrap">
-                    {item.idDoc}
-                  </td>
-                  <td className="py-4 px-6">
-                    <div className="flex items-center gap-3">
-                      <ItemIcon iconType={item.iconType} category={item.category} />
-                      <span className="font-bold text-gray-900 text-sm whitespace-nowrap">
-                        {item.name}
-                      </span>
-                    </div>
-                  </td>
-                  <td className="py-4 px-6 text-gray-700 whitespace-nowrap">
-                    {item.category}
-                  </td>
-                  <td className="py-4 px-6 text-gray-700 whitespace-nowrap">
-                    {item.stock}
-                  </td>
-                  <td className="py-4 px-6 text-gray-800 whitespace-nowrap">
-                    Rp {item.pricePerDay.toLocaleString("id-ID")}
-                  </td>
-                  <td className="py-4 px-6 text-gray-800 whitespace-nowrap">
-                    Rp {item.totalValue.toLocaleString("id-ID")}
-                  </td>
-                  <td className="py-4 px-6 whitespace-nowrap">
-                    <span
-                      className={`inline-block px-3.5 py-1 rounded-full text-xs font-semibold ${getStatusBadge(
-                        item.status
-                      )}`}
-                    >
-                      {item.status}
-                    </span>
-                  </td>
-                  <td className="py-4 px-6 whitespace-nowrap">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEdit(item)}
-                        className="px-3.5 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-md transition-colors cursor-pointer shadow-2xs"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setItemToDelete(item)}
-                        className="px-3.5 py-1.5 bg-[#b83828] hover:bg-[#a53022] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer shadow-2xs"
-                      >
-                        Hapus
-                      </button>
-                    </div>
+              {isLoading ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-gray-400 text-xs">
+                    Memuat data alat dari MongoDB...
                   </td>
                 </tr>
-              ))}
+              ) : filteredItems.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-12 text-center text-gray-400 text-xs">
+                    Tidak ada alat yang cocok dengan filter atau pencarian.
+                  </td>
+                </tr>
+              ) : (
+                filteredItems.map((item) => (
+                  <tr key={item.idDoc} className="hover:bg-gray-50/70 transition-colors">
+                    <td className="py-4 px-6 text-gray-500 font-mono text-xs whitespace-nowrap">
+                      {item.idDoc}
+                    </td>
+                    <td className="py-4 px-6">
+                      <div className="flex items-center gap-3">
+                        <ItemIcon iconType={item.iconType} category={item.category} />
+                        <span className="font-bold text-gray-900 text-sm whitespace-nowrap">
+                          {item.name}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-4 px-6 text-gray-700 whitespace-nowrap">
+                      {item.category}
+                    </td>
+                    <td className="py-4 px-6 text-gray-700 whitespace-nowrap">
+                      {item.stock}
+                    </td>
+                    <td className="py-4 px-6 text-gray-800 whitespace-nowrap">
+                      Rp {item.pricePerDay.toLocaleString("id-ID")}
+                    </td>
+                    <td className="py-4 px-6 text-gray-800 whitespace-nowrap">
+                      Rp {item.totalValue.toLocaleString("id-ID")}
+                    </td>
+                    <td className="py-4 px-6 whitespace-nowrap">
+                      <span
+                        className={`inline-block px-3.5 py-1 rounded-full text-xs font-semibold ${getStatusBadge(
+                          item.status
+                        )}`}
+                      >
+                        {item.status}
+                      </span>
+                    </td>
+                    <td className="py-4 px-6 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEdit(item)}
+                          className="px-3.5 py-1.5 border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs font-semibold rounded-md transition-colors cursor-pointer shadow-2xs"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setItemToDelete(item)}
+                          className="px-3.5 py-1.5 bg-[#b83828] hover:bg-[#a53022] text-white text-xs font-semibold rounded-md transition-colors cursor-pointer shadow-2xs"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
 
-        {/* Table Footer: Pagination */}
-        <div className="p-4 sm:px-6 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-gray-500">
-          <span>Menampilkan 1–{filteredItems.length} dari 34 alat</span>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              className="px-2.5 py-1 rounded-md border border-gray-200 text-gray-400 hover:text-gray-600 bg-white cursor-pointer"
-            >
-              ‹
-            </button>
-            <button
-              type="button"
-              className="px-3 py-1 rounded-md bg-[#286043] text-white font-bold cursor-pointer"
-            >
-              1
-            </button>
-            <button
-              type="button"
-              className="px-3 py-1 rounded-md border border-gray-200 text-gray-700 hover:bg-gray-50 bg-white cursor-pointer"
-            >
-              2
-            </button>
-            <button
-              type="button"
-              className="px-3 py-1 rounded-md border border-gray-200 text-gray-700 hover:bg-gray-50 bg-white cursor-pointer"
-            >
-              3
-            </button>
-            <button
-              type="button"
-              className="px-2.5 py-1 rounded-md border border-gray-200 text-gray-700 hover:bg-gray-50 bg-white cursor-pointer"
-            >
-              ›
-            </button>
-          </div>
+        {/* Table Footer */}
+        <div className="p-4 sm:px-6 border-t border-gray-100 flex items-center justify-between gap-3 text-xs text-gray-500">
+          <span>
+            Menampilkan {filteredItems.length} dari {stockItems.length} alat
+          </span>
         </div>
       </div>
 
@@ -525,7 +643,7 @@ export default function AdminStokPage() {
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleSaveForm} className="p-4 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
+            <form onSubmit={(e) => void handleSaveForm(e)} className="p-4 sm:p-6 space-y-3.5 overflow-y-auto flex-1">
               {/* Row 1: Nama Alat & Kategori */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
@@ -554,10 +672,11 @@ export default function AdminStokPage() {
                       }
                       className="w-full text-xs border border-gray-200 rounded-xl px-3.5 py-2 text-gray-800 focus:outline-none focus:border-[#286043] bg-white cursor-pointer appearance-none pr-8"
                     >
-                      <option value="Tenda">Tenda ▾</option>
-                      <option value="Sleeping Gear">Sleeping Gear ▾</option>
-                      <option value="Cooking">Cooking ▾</option>
-                      <option value="Lighting">Lighting ▾</option>
+                      <option value="Tenda">Tenda</option>
+                      <option value="Sleeping Gear">Sleeping Gear</option>
+                      <option value="Cooking">Cooking</option>
+                      <option value="Lighting">Lighting</option>
+                      <option value="Carrier">Carrier</option>
                     </select>
                     <span className="pointer-events-none absolute right-3 top-2.5 text-xs text-gray-400">
                       ▾
@@ -696,11 +815,18 @@ export default function AdminStokPage() {
                 </div>
               </div>
 
-              {/* Row 6: Upload Box */}
-              <div className="border border-dashed border-gray-300 rounded-xl py-3 px-4 text-center bg-gray-50/50 hover:bg-gray-50 transition-colors cursor-pointer">
-                <p className="text-xs text-gray-500 font-medium">
-                  📷 Unggah foto alat (JPG/PNG, maks 2 MB)
-                </p>
+              {/* Row 6: Path / URL Gambar */}
+              <div>
+                <label className="block text-xs font-semibold text-gray-800 mb-1">
+                  URL / Path Gambar Alat (opsional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="/TendaDome4orang.jpg atau https://..."
+                  value={formImage}
+                  onChange={(e) => setFormImage(e.target.value)}
+                  className="w-full text-xs border border-gray-200 rounded-xl px-3.5 py-2 text-gray-800 focus:outline-none focus:border-[#286043]"
+                />
               </div>
 
               {/* Footer Buttons */}
@@ -714,9 +840,10 @@ export default function AdminStokPage() {
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-[#286043] hover:bg-[#1e4a33] text-white font-semibold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer shadow-xs text-center"
+                  disabled={isSubmitting}
+                  className="flex-1 py-2.5 bg-[#286043] hover:bg-[#1e4a33] disabled:opacity-60 text-white font-semibold text-xs sm:text-sm rounded-xl transition-colors cursor-pointer shadow-xs text-center"
                 >
-                  Simpan Alat
+                  {isSubmitting ? "Menyimpan..." : "Simpan Alat"}
                 </button>
               </div>
             </form>
@@ -818,10 +945,11 @@ export default function AdminStokPage() {
               </button>
               <button
                 type="button"
-                onClick={handleConfirmDelete}
-                className="flex-1 py-2.5 px-4 bg-[#b83828] hover:bg-[#a53022] text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer text-center shadow-xs"
+                disabled={isSubmitting}
+                onClick={() => void handleConfirmDelete()}
+                className="flex-1 py-2.5 px-4 bg-[#b83828] hover:bg-[#a53022] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold rounded-xl transition-colors cursor-pointer text-center shadow-xs"
               >
-                Ya, Hapus
+                {isSubmitting ? "Menghapus..." : "Ya, Hapus"}
               </button>
             </div>
           </div>

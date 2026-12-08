@@ -2,10 +2,29 @@ export interface BookingItem {
   _id?: string;
   kode: string;
   customer: string;
+  customerEmail?: string;
   alat: string;
+  lineItems?: {
+    name: string;
+    qty: number;
+    pricePerDay: number;
+    subtotal: number;
+  }[];
   periode: string;
+  rentalDays?: number;
   total: number;
+  fine?: number;
+  grandTotal?: number;
+  inspection?: {
+    condition: string;
+    lateHours: number;
+    fine: number;
+    notes?: string;
+    inspectedAt?: string;
+  } | null;
   pembayaran: "Belum bayar" | "Lunas";
+  paymentMethod?: "Cash" | "Transfer Bank" | "QRIS";
+  paidAt?: string;
   status: "Pending" | "Approved" | "Picked Up" | "Completed" | "Cancelled";
   location?: string;
   timeline?: {
@@ -18,16 +37,18 @@ export interface BookingItem {
 }
 
 export interface EquipmentStockItem {
+  _id?: string;
   idDoc: string;
   name: string;
-  category: "Tenda" | "Sleeping Gear" | "Cooking" | "Lighting";
+  category: "Tenda" | "Sleeping Gear" | "Cooking" | "Lighting" | "Carrier";
   stock: number;
   pricePerDay: number;
   totalValue: number;
   description?: string;
   tags?: string[];
+  image?: string;
   status: "Tersedia" | "Menipis" | "Habis";
-  iconType: "tent" | "sleeping" | "matras" | "stove" | "light";
+  iconType: "tent" | "sleeping" | "matras" | "stove" | "light" | "carrier";
 }
 
 export interface UserItem {

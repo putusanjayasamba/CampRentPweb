@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import { RefreshCw, CheckCircle, AlertCircle } from "lucide-react";
 import { BookingOps } from "@/data/staffData";
 import { getAuthToken } from "@/data/auth";
@@ -310,7 +311,9 @@ function BookingCard({
   );
 }
 
-export default function PengambilanPengembalianPage() {
+function PengambilanPengembalianContent() {
+  const searchParams = useSearchParams();
+  const initialKodeParam = searchParams.get("kode");
   const [bookings, setBookings] = useState<BookingOps[]>([]);
   const [selectedBooking, setSelectedBooking] = useState<BookingOps | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
@@ -342,17 +345,28 @@ export default function PengambilanPengembalianPage() {
       }
 
       const rawList = (json as ApiBookingsResponse).data || [];
-      const staffRelevant = rawList.filter((b) =>
-        ["Approved", "Picked Up", "Completed"].includes(b.status)
-      );
-      setBookings(staffRelevant.map(mapApiBookingToStaffOps));
+      const staffRelevant = rawList
+        .filter((b) => ["Approved", "Picked Up", "Completed"].includes(b.status))
+        .map(mapApiBookingToStaffOps);
+      setBookings(staffRelevant);
+
+      if (initialKodeParam) {
+        const matched = staffRelevant.find(
+          (b) => b.kode === initialKodeParam && b.status === "Picked Up"
+        );
+        if (matched) {
+          setSelectedBooking((prev) => prev || matched);
+          setMobileSheetOpen(true);
+        }
+      }
+
       setErrorMsg(null);
     } catch {
       setErrorMsg("Gagal terhubung ke server backend.");
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [initialKodeParam]);
 
   const handleManualRefresh = () => {
     setIsLoading(true);
@@ -674,5 +688,19 @@ export default function PengambilanPengembalianPage() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function PengambilanPengembalianPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-center text-xs text-gray-400">
+          Memuat halaman operasional staff...
+        </div>
+      }
+    >
+      <PengambilanPengembalianContent />
+    </Suspense>
   );
 }

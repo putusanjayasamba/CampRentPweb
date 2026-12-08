@@ -4,9 +4,15 @@ import React, { useState, useMemo, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { X, CheckCircle2, SlidersHorizontal, LogIn } from "lucide-react";
 import ProductCard from "@/components/ProductCard";
+import {
+  PAYMENT_METHODS,
+  PaymentInstructionBox,
+  PaymentMethodIcon,
+} from "@/components/PaymentMethodInfo";
 import { useCurrentUser, getAuthToken } from "@/data/auth";
 import {
   INITIAL_PRODUCTS,
+  PaymentMethodType,
   Product,
 } from "@/data/customerData";
 import {
@@ -140,6 +146,7 @@ function KatalogContent() {
   const [modalReturnDate, setModalReturnDate] = useState("2026-12-10");
   const [modalQty, setModalQty] = useState<number>(1);
   const [modalLocation, setModalLocation] = useState("Kantor CampRent, Denpasar");
+  const [modalPaymentMethod, setModalPaymentMethod] = useState<PaymentMethodType>("Cash");
   const [isSubmittingBooking, setIsSubmittingBooking] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
   const [bookingSuccess, setBookingSuccess] = useState(false);
@@ -369,6 +376,7 @@ function KatalogContent() {
           startDate: toIsoDateString(s),
           endDate: toIsoDateString(e),
           location: modalLocation.trim() || "Kantor CampRent, Denpasar",
+          paymentMethod: modalPaymentMethod,
         }),
       });
 
@@ -410,6 +418,7 @@ function KatalogContent() {
     setBookingSuccess(false);
     setBookingError(null);
     setModalQty(1);
+    setModalPaymentMethod("Cash");
   };
 
   // Dynamic slider track percentage (0% to 100%)
@@ -1067,6 +1076,38 @@ function KatalogContent() {
                     </div>
                   </div>
 
+                  {/* Metode Pembayaran */}
+                  <div>
+                    <label className="block text-xs font-semibold text-gray-700 mb-1.5">
+                      Metode Pembayaran
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {PAYMENT_METHODS.map((pm) => {
+                        const active = modalPaymentMethod === pm.id;
+                        return (
+                          <button
+                            key={pm.id}
+                            type="button"
+                            onClick={() => setModalPaymentMethod(pm.id)}
+                            className={`p-2 rounded-xl border text-left transition-all cursor-pointer ${
+                              active
+                                ? "border-[#2d6a4f] bg-emerald-50/70 text-[#1b4332] shadow-2xs"
+                                : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 font-bold text-[11px]">
+                              <PaymentMethodIcon method={pm.id} />
+                              <span>{pm.label}</span>
+                            </div>
+                            <p className="text-[10px] text-gray-500 mt-0.5 leading-tight">
+                              {pm.desc}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {/* Calculation Card */}
                   <div className="bg-[#f8fafc] border border-gray-100 rounded-xl p-4 space-y-2">
                     <div className="flex items-center justify-between text-xs text-gray-500">
@@ -1092,6 +1133,13 @@ function KatalogContent() {
                       </span>
                     </div>
                   </div>
+
+                  {!isInvalidModalDateRange && (
+                    <PaymentInstructionBox
+                      method={modalPaymentMethod}
+                      totalAmount={totalPrice}
+                    />
+                  )}
 
                   {bookingError && (
                     <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium">

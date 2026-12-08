@@ -1,7 +1,12 @@
-import { BookingItem } from "@/data/adminData";
+import { BookingItem, EquipmentStockItem, UserItem } from "@/data/adminData";
 import { getAuthToken } from "@/data/auth";
-import { BookingRecord } from "@/data/customerData";
-import { BookingOps, RiwayatItem } from "@/data/staffData";
+import {
+  BookingInspectionSummary,
+  BookingLineItem,
+  BookingRecord,
+  PaymentMethodType,
+} from "@/data/customerData";
+import { AntreanItem, BookingOps, RiwayatItem } from "@/data/staffData";
 
 export const API_URL = (
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:5000"
@@ -41,7 +46,12 @@ export interface ApiBooking {
   endDate: string;
   location: string;
   totalPrice: number;
+  fine?: number;
+  grandTotal?: number;
+  inspection?: BookingInspectionSummary | null;
   paymentStatus: "Belum bayar" | "Lunas";
+  paymentMethod?: PaymentMethodType;
+  paidAt?: string;
   status: "Pending" | "Approved" | "Picked Up" | "Completed" | "Cancelled";
   timeline: ApiBookingTimeline[];
   createdAt?: string;
@@ -170,20 +180,52 @@ function summarizeBookingItems(items: ApiBookingItem[]): string {
     .join(", ");
 }
 
+function computeRentalDaysFromIso(startStr: string, endStr: string): number {
+  const s = new Date(startStr);
+  const e = new Date(endStr);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 1;
+  const sUtc = Date.UTC(s.getUTCFullYear(), s.getUTCMonth(), s.getUTCDate());
+  const eUtc = Date.UTC(e.getUTCFullYear(), e.getUTCMonth(), e.getUTCDate());
+  return Math.max(1, Math.round((eUtc - sUtc) / (1000 * 60 * 60 * 24)) + 1);
+}
+
+function mapLineItems(items: ApiBookingItem[], rentalDays: number): BookingLineItem[] {
+  return (items || []).map((it) => ({
+    name: it.name,
+    qty: it.qty,
+    pricePerDay: it.pricePerDay,
+    subtotal: it.pricePerDay * it.qty * rentalDays,
+  }));
+}
+
 export function mapApiBookingToCustomerRecord(b: ApiBooking): BookingRecord {
   const itemSummary = summarizeBookingItems(b.items);
+  const rentalDays = computeRentalDaysFromIso(b.startDate, b.endDate);
+  const fine = Number(b.fine ?? b.inspection?.fine ?? 0);
+  const grandTotal = Number(b.grandTotal ?? b.totalPrice + fine);
+  const customerObj = typeof b.user_id === "object" && b.user_id !== null ? b.user_id : null;
+
   return {
     _id: b._id,
     code: b.code,
+    customerName: customerObj?.name,
+    customerEmail: customerObj?.email,
     items: itemSummary,
+    lineItems: mapLineItems(b.items, rentalDays),
     shortItems: itemSummary,
     detailItems: itemSummary,
     period: formatPeriodId(b.startDate, b.endDate, true),
     startDate: formatShortDateId(b.startDate, true),
     endDate: formatShortDateId(b.endDate, true),
+    rentalDays,
     location: b.location || "Kantor CampRent, Denpasar",
     total: b.totalPrice,
+    fine,
+    grandTotal,
+    inspection: b.inspection || null,
     paymentStatus: b.paymentStatus,
+    paymentMethod: b.paymentMethod || "Cash",
+    paidAt: b.paidAt,
     status: b.status,
     timeline:
       b.timeline && b.timeline.length > 0
@@ -200,19 +242,28 @@ export function mapApiBookingToCustomerRecord(b: ApiBooking): BookingRecord {
 }
 
 export function mapApiBookingToAdminItem(b: ApiBooking): BookingItem {
-  const customerName =
-    typeof b.user_id === "object" && b.user_id !== null
-      ? b.user_id.name
-      : "Customer";
+  const customerObj =
+    typeof b.user_id === "object" && b.user_id !== null ? b.user_id : null;
+  const rentalDays = computeRentalDaysFromIso(b.startDate, b.endDate);
+  const fine = Number(b.fine ?? b.inspection?.fine ?? 0);
+  const grandTotal = Number(b.grandTotal ?? b.totalPrice + fine);
 
   return {
     _id: b._id,
     kode: b.code,
-    customer: customerName,
+    customer: customerObj?.name || "Customer",
+    customerEmail: customerObj?.email,
     alat: summarizeBookingItems(b.items),
+    lineItems: mapLineItems(b.items, rentalDays),
     periode: formatPeriodId(b.startDate, b.endDate, false),
+    rentalDays,
     total: b.totalPrice,
+    fine,
+    grandTotal,
+    inspection: b.inspection || null,
     pembayaran: b.paymentStatus || "Belum bayar",
+    paymentMethod: b.paymentMethod || "Cash",
+    paidAt: b.paidAt,
     status: b.status,
     location: b.location,
     timeline: b.timeline,
@@ -320,6 +371,130 @@ export function mapApiInspectionToRiwayat(insp: ApiInspection): RiwayatItem {
     tanggal: datePart,
     lateHours: insp.lateHours,
     notes: insp.notes,
+  };
+}
+
+export interface ApiUser {
+  _id: string;
+  name: string;
+  email: string;
+  role: "customer" | "admin" | "staff";
+  status: "Aktif" | "Nonaktif";
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ApiDashboardSummary {
+  totalBookings: number;
+  totalStock: number;
+  totalRevenue: number;
+  activeLoanCount?: number;
+  revenueLast7Days: { date: string; revenue: number }[];
+  pendingBookings: ApiBooking[];
+  recentBookings?: ApiBooking[];
+  popularItems?: { name: string; count: number }[];
+}
+
+export function mapApiUserToAdminItem(u: ApiUser): UserItem {
+  const roleMap: Record<ApiUser["role"], UserItem["role"]> = {
+    customer: "Customer",
+    admin: "Admin",
+    staff: "Staff",
+  };
+  return {
+    id: u._id,
+    name: u.name,
+    email: u.email,
+    role: roleMap[u.role] || "Customer",
+    status: u.status || "Aktif",
+  };
+}
+
+export function formatCompactRupiah(amount: number): string {
+  if (amount >= 1_000_000) {
+    const jt = (amount / 1_000_000).toFixed(1).replace(".", ",");
+    return `Rp ${jt} jt`;
+  }
+  return `Rp ${amount.toLocaleString("id-ID")}`;
+}
+
+export interface ApiEquipment {
+  _id: string;
+  name: string;
+  category: "Tenda" | "Sleeping Gear" | "Cooking" | "Lighting" | "Carrier";
+  description?: string;
+  tags?: string[];
+  stock: number;
+  pricePerDay: number;
+  totalValue?: number;
+  image?: string;
+  status: "Tersedia" | "Menipis" | "Habis";
+}
+
+export interface ApiEquipmentResponse {
+  data: ApiEquipment[];
+  page: number;
+  limit: number;
+  total: number;
+}
+
+export function mapApiEquipmentToStockItem(eq: ApiEquipment): EquipmentStockItem {
+  const shortId =
+    eq._id.length > 16 ? `${eq._id.slice(0, 12)}...${eq._id.slice(-4)}` : eq._id;
+  const lowerName = (eq.name || "").toLowerCase();
+  let iconType: EquipmentStockItem["iconType"] = "tent";
+  if (lowerName.includes("matras")) iconType = "matras";
+  else if (eq.category === "Sleeping Gear") iconType = "sleeping";
+  else if (eq.category === "Cooking") iconType = "stove";
+  else if (eq.category === "Lighting") iconType = "light";
+  else if (eq.category === "Carrier") iconType = "carrier";
+
+  return {
+    _id: eq._id,
+    idDoc: shortId,
+    name: eq.name,
+    category: eq.category,
+    stock: eq.stock,
+    pricePerDay: eq.pricePerDay,
+    totalValue: eq.totalValue || 0,
+    description: eq.description || "",
+    tags: eq.tags || [],
+    image: eq.image || "",
+    status: eq.status,
+    iconType,
+  };
+}
+
+export function mapApiBookingToAntrean(b: ApiBooking): AntreanItem {
+  const customerName =
+    typeof b.user_id === "object" && b.user_id !== null
+      ? b.user_id.name
+      : "Customer";
+  const isPickup = b.status === "Approved";
+  const targetDate = isPickup ? b.startDate : b.endDate;
+  const endObj = new Date(b.endDate);
+  const now = new Date();
+  // Terlambat jika status Picked Up dan sudah melewati hari pengembalian
+  const endMidnight = Date.UTC(
+    endObj.getUTCFullYear(),
+    endObj.getUTCMonth(),
+    endObj.getUTCDate()
+  );
+  const todayMidnight = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate()
+  );
+  const terlambat = !isPickup && todayMidnight > endMidnight;
+
+  return {
+    _id: b._id,
+    kode: b.code,
+    customer: customerName,
+    alat: summarizeBookingItems(b.items),
+    jenis: isPickup ? "Pengambilan" : "Pengembalian",
+    jam: formatShortDateId(targetDate, false),
+    terlambat,
   };
 }
 

@@ -3,6 +3,7 @@
 import React from "react";
 import { usePathname } from "next/navigation";
 import Sidebar, { SidebarItem } from "@/components/Sidebar";
+import PanelAccountMenu from "@/components/PanelAccountMenu";
 import {
   LayoutDashboard,
   Package,
@@ -74,12 +75,7 @@ export default function AdminLayout({
           <h1 className="text-base sm:text-lg font-bold text-gray-900 tracking-tight">
             {desktopTitle}
           </h1>
-          <div className="flex items-center gap-3">
-            <span className="text-xs sm:text-sm font-medium text-gray-700">Ida Bagus</span>
-            <div className="w-8 h-8 rounded-full bg-[#e07a2c] text-white flex items-center justify-center font-bold text-xs shadow-xs">
-              IB
-            </div>
-          </div>
+          <PanelAccountMenu role="admin" items={adminNavItems} />
         </header>
 
         {/* Content Body — add top padding on mobile to offset the fixed top bar */}

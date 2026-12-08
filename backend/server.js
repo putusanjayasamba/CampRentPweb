@@ -47,6 +47,8 @@ app.use("/api/v1/auth", require("./routes/authRoutes"));
 app.use("/api/v1/equipment", require("./routes/equipmentRoutes"));
 app.use("/api/v1/bookings", require("./routes/bookingRoutes"));
 app.use("/api/v1/inspections", require("./routes/inspectionRoutes"));
+app.use("/api/v1/users", require("./routes/userRoutes"));
+app.use("/api/v1/dashboard", require("./routes/dashboardRoutes"));
 
 // Jalankan server HANYA jika dijalankan secara lokal (bukan di lingkungan serverless Vercel)
 if (!process.env.VERCEL) {
